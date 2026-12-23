@@ -8,6 +8,22 @@ x-app: &app
   environment:
     DATABASE_URL: postgresql://ticketing:ticketing@postgres:5432/ticketing
     KAFKA_BOOTSTRAP_SERVERS: kafka:19092
+    BOOKING_HOLD_SECONDS: ${BOOKING_HOLD_SECONDS:-120}
+    PAYMENT_LATENCY_MS: ${PAYMENT_LATENCY_MS:-200}
+    PAYMENT_DECLINE_RATE: ${PAYMENT_DECLINE_RATE:-0}
+    PAYMENT_UNAVAILABLE_RATE: ${PAYMENT_UNAVAILABLE_RATE:-0}
+    PAYMENT_TIMEOUT_RATE: ${PAYMENT_TIMEOUT_RATE:-0}
+
+x-worker: &worker
+  <<: *app
+  # Longer than the 30 s delivery timeout, so a batch in progress can finish.
+  stop_grace_period: 40s
+  restart: unless-stopped
+  depends_on:
+    migrate:
+      condition: service_completed_successfully
+    create-topics:
+      condition: service_completed_successfully
 
 services:
   postgres:
@@ -89,16 +105,28 @@ services:
         condition: service_healthy
 
   outbox-relay:
-    <<: *app
+    <<: *worker
     command: ["ticketing", "outbox-relay"]
-    # Longer than the 30 s delivery timeout, so a batch in progress can finish.
-    stop_grace_period: 40s
-    restart: unless-stopped
-    depends_on:
-      migrate:
-        condition: service_completed_successfully
-      create-topics:
-        condition: service_completed_successfully
+
+  reservation-worker:
+    <<: *worker
+    command: ["ticketing", "reservation-worker"]
+
+  payment-worker:
+    <<: *worker
+    command: ["ticketing", "payment-worker"]
+
+  retry-worker:
+    <<: *worker
+    command: ["ticketing", "retry-worker"]
+
+  dlq-worker:
+    <<: *worker
+    command: ["ticketing", "dlq-worker"]
+
+  expiration-worker:
+    <<: *worker
+    command: ["ticketing", "expiration-worker"]
 
   kafka-ui:
     image: kafbat/kafka-ui:v1.5.1

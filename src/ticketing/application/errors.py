@@ -3,6 +3,8 @@
 ``DomainError`` is not listed here, but it also counts as permanent.
 """
 
+from ticketing.domain.entities import RejectionReason
+
 
 class ApplicationError(Exception):
     """Base class for application errors."""
@@ -28,8 +30,16 @@ class DeadLetterNotFoundError(PermanentError):
     pass
 
 
+class DeadLetterAlreadyHandledError(PermanentError):
+    """The message was already replayed or discarded."""
+
+
 class ActiveOrderExistsError(ApplicationError):
     """The user or the seat already has an active order. The use case rejects the booking."""
+
+    def __init__(self, reason: RejectionReason) -> None:
+        super().__init__(reason)
+        self.reason = reason
 
 
 class IdempotencyKeyReusedError(ApplicationError):
@@ -41,7 +51,11 @@ class OrderAlreadyExistsError(ApplicationError):
 
 
 class StorageUnavailableError(TransientError):
-    """The database is unreachable or aborted the transaction."""
+    """The database is unreachable or aborted the transaction.
+
+    Workers wait and try again in place. During an outage every message would fail, so retry
+    topics would only push all of them to the DLQ.
+    """
 
 
 class ConcurrentUpdateError(TransientError):

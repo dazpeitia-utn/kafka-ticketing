@@ -16,7 +16,9 @@ class ProducerBrokenError(Exception):
 
 
 class MessageSender(Protocol):
-    async def send(self, topic: str, key: str, value: bytes, headers: Headers) -> None:
+    async def send(
+        self, topic: str, key: bytes | None, value: bytes | None, headers: Headers
+    ) -> None:
         """Return once the broker acknowledges. Raise ``MessagePublishError`` otherwise."""
         ...
 
@@ -48,7 +50,9 @@ class KafkaProducer:
         self._poller = Thread(target=self._poll, name="kafka-producer", daemon=True)
         self._poller.start()
 
-    async def send(self, topic: str, key: str, value: bytes, headers: Headers) -> None:
+    async def send(
+        self, topic: str, key: bytes | None, value: bytes | None, headers: Headers
+    ) -> None:
         loop = asyncio.get_running_loop()
         delivered: asyncio.Future[None] = loop.create_future()
 
@@ -67,7 +71,7 @@ class KafkaProducer:
         try:
             self._producer.produce(
                 topic,
-                key=key.encode(),
+                key=key,
                 value=value,
                 headers=[(name, text.encode()) for name, text in headers.items()],
                 on_delivery=on_delivery,
@@ -99,7 +103,7 @@ class KafkaEventPublisher:
         encoded = encode(message)
         await self._sender.send(
             encoded.topic,
-            encoded.key,
+            encoded.key.encode(),
             to_bytes(encoded.payload),
             message_headers(str(message.message_id), encoded.type),
         )

@@ -32,7 +32,7 @@ from ticketing.application.errors import (
     OrderAlreadyExistsError,
 )
 from ticketing.application.models import DeadLetter, DeadLetterStatus
-from ticketing.domain.entities import Order, Payment, Seat
+from ticketing.domain.entities import Order, Payment, RejectionReason, Seat
 from ticketing.domain.events import Message
 from ticketing.domain.state_machine import OrderStatus, PaymentStatus, SeatStatus
 from ticketing.domain.value_objects import (
@@ -45,7 +45,10 @@ from ticketing.domain.value_objects import (
     UserId,
 )
 
-_ACTIVE_ORDER_INDEXES = {ACTIVE_ORDER_PER_SEAT.name, ACTIVE_ORDER_PER_USER_EVENT.name}
+_REJECTION_BY_INDEX: dict[str | None, RejectionReason] = {
+    ACTIVE_ORDER_PER_SEAT.name: RejectionReason.SEAT_UNAVAILABLE,
+    ACTIVE_ORDER_PER_USER_EVENT.name: RejectionReason.ACTIVE_ORDER_EXISTS,
+}
 
 
 class PostgresSeatRepository:
@@ -133,11 +136,10 @@ class PostgresOrderRepository:
             async with self._connection.begin_nested():
                 inserted_id = await self._connection.scalar(statement)
         except IntegrityError as error:
-            if (
-                isinstance(error.orig, UniqueViolation)
-                and error.orig.diag.constraint_name in _ACTIVE_ORDER_INDEXES
-            ):
-                raise ActiveOrderExistsError(error.orig.diag.constraint_name) from error
+            if isinstance(error.orig, UniqueViolation):
+                reason = _REJECTION_BY_INDEX.get(error.orig.diag.constraint_name)
+                if reason is not None:
+                    raise ActiveOrderExistsError(reason) from error
             raise
         if inserted_id is None:
             raise OrderAlreadyExistsError(f"order {order.id} is already stored")
