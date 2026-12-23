@@ -1,12 +1,7 @@
 # API
 
-> **Status: planned.** There is no HTTP API yet, so there are no endpoints or schema to browse. This
-> page explains how the documentation will work and what every endpoint must include.
-
-## Interactive documentation
-
-FastAPI builds an OpenAPI schema from the code: routes, type hints, Pydantic models and docstrings.
-No schema is written by hand. Once the API exists, it will serve:
+The complete reference is generated from the code, so it is always up to date. Start the API and
+open:
 
 | Path | Content |
 | --- | --- |
@@ -14,33 +9,128 @@ No schema is written by hand. Once the API exists, it will serve:
 | `/redoc` | ReDoc, a reference page that is easier to read |
 | `/openapi.json` | The schema itself, to generate clients |
 
-## Audit
+## Endpoints
 
-| Swagger requirement | State |
+| Endpoint | What it does |
 | --- | --- |
-| Title, version, description and tag descriptions | Missing, no application yet |
-| Endpoint `summary`, docstring and tags | Missing, no endpoints yet |
-| Pydantic response models with field descriptions and examples | Missing, no API models yet |
-| Error responses with a shared schema | Missing, no API models yet |
+| `GET /v1/events` | Lists the events on sale |
+| `GET /v1/events/{event_id}` | Returns one event |
+| `GET /v1/events/{event_id}/seats` | Returns the seat map |
+| `POST /v1/bookings` | Puts a booking in the queue |
+| `GET /v1/orders` | Lists the orders of the user, with their event and seat |
+| `GET /v1/orders/{order_id}` | Returns an order and its place in the queue |
+| `GET /v1/orders/{order_id}/stream` | Sends every change of an order, live |
+| `POST /v1/orders/{order_id}/payment` | Requests the payment of an order |
+| `POST /v1/admin/events` | Creates an event and its seats |
+| `GET /v1/admin/dead-letters` | Lists failed messages |
+| `POST /v1/admin/dead-letters/{dead_letter_id}/replay` | Sends a failed message back to its topic |
+| `POST /v1/admin/dead-letters/{dead_letter_id}/discard` | Marks a failed message as not worth replaying |
+| `GET /health` | Tells whether the process runs |
+| `GET /ready` | Tells whether PostgreSQL, Redis and Kafka answer |
+| `GET /metrics` | Returns the metrics for Prometheus |
 
-The use cases behind most endpoints already exist: `RequestOrderPayment`, `ListDeadLetters`,
-`ReplayDeadLetter` and `DiscardDeadLetter`. The one that accepts a booking and sends it to Kafka does
-not.
+## Headers
+
+| Header | Used in | Meaning |
+| --- | --- | --- |
+| `X-User-Id` | Bookings and orders | UUID of the user. **It is not authentication**: the demo trusts it |
+| `Idempotency-Key` | `POST /v1/bookings` | Text chosen by the client for each purchase |
+| `X-Admin-Key` | `/v1/admin` | Value of `API_ADMIN_KEY` |
+
+Send the same `Idempotency-Key` again after a timeout or a lost connection. The answer is the same
+order, and nobody books or pays twice. Redis remembers the key for a day. After that, or if Redis
+loses its data, a repeated request can answer `409 seat_unavailable` while your own order holds the
+seat. `GET /v1/orders/{order_id}` still returns that order.
+
+## Following an order
+
+`POST /v1/bookings` answers `202` as soon as the booking is in the queue. The result comes later, in
+the order. There are two ways to follow it:
+
+- Ask for `GET /v1/orders/{order_id}` every second or two. It includes `queue_position`.
+- Read `GET /v1/orders/{order_id}/stream`. It sends the order at once and after every change, and ends
+  when the status is final.
+
+```text
+id: 1
+event: order
+data: {"order_id": "e3a1b7c4-92d5-5f60-a8e2-4c6b1d9f7053", "status": "PENDING_PAYMENT", ...}
+```
+
+The browser `EventSource` cannot send `X-User-Id`, so read the stream with `fetch`:
+
+```js
+const response = await fetch(`${api}/v1/orders/${orderId}/stream`, {
+  headers: { "X-User-Id": userId },
+});
+const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+let buffer = "";
+while (true) {
+  const { value, done } = await reader.read();
+  if (done) break;
+  buffer += value;
+  const blocks = buffer.split("\n\n");
+  buffer = blocks.pop();
+  for (const block of blocks) {
+    const data = block.split("\n").find((line) => line.startsWith("data: "));
+    if (data) show(JSON.parse(data.slice(6)));
+  }
+}
+```
+
+If the stream ends before a final status, connect again. Lines that start with `:` only keep the
+connection open.
+
+A queued order is not in `GET /v1/orders` yet. It appears once the seat is held or the booking is
+rejected.
+
+## Simulating payments
+
+With `API_DEMO_MODE=true`, the body of `POST /v1/orders/{order_id}/payment` can choose the result:
+
+```json
+{ "scenario": "TIMEOUT" }
+```
+
+| Scenario | What happens |
+| --- | --- |
+| `APPROVED` | The order ends in `CONFIRMED` |
+| `DECLINED` | The order ends in `PAYMENT_FAILED` and the seat is released |
+| `TIMEOUT` | The retries fail for about 40 seconds. The order moves to `PAYMENT_REVIEW` and the message to the DLQ |
+| `UNAVAILABLE` | The same, but the gateway answers with an error |
+
+The simulated outage ends there: once an operator replays the message, the payment is processed
+normally. Without a body, the result depends on the `PAYMENT_` settings.
+
+## Errors
+
+Every error has the same body. Programs should use `code`, because `message` can change.
+
+```json
+{ "code": "seat_unavailable", "message": "seat A-01 is taken", "details": [] }
+```
+
+| Status | `code` | What to do |
+| --- | --- | --- |
+| 401 | `unauthorized` | Check `X-Admin-Key` |
+| 403 | `demo_mode_disabled` | Pay without `scenario` |
+| 404 | `event_not_found`, `seat_not_found`, `order_not_found`, `dead_letter_not_found` | Check the id. Orders of other users are not found either |
+| 409 | `seat_unavailable` | Choose another seat |
+| 409 | `idempotency_key_reused` | Use a new key for a different seat |
+| 409 | `invalid_state` | Get the order again. It may be paid already |
+| 409 | `reservation_expired` | Book again with a new key |
+| 409 | `dead_letter_already_handled` | Nothing |
+| 422 | `invalid_request` | Fix the fields listed in `details` |
+| 429 | `rate_limited` | Wait the seconds in `Retry-After` |
+| 503 | `service_unavailable` | Repeat the request with the same key |
 
 ## Checklist for every endpoint
 
 - `tags` and a short `summary`
 - A docstring that says what it does and when to use it
 - A `response_model` and an explicit success status code
-- Every error it can return in `responses`, with the shared error model
+- Every error it can return, through `error_responses(...)`
 - `Field(description=..., examples=[...])` on every request and response field
 
-Errors that the core already defines, and the status each one should use:
-
-| Error | Status |
-| --- | --- |
-| `OrderNotFoundError`, `SeatNotFoundError`, `DeadLetterNotFoundError` | 404 |
-| `InvalidStateTransitionError`, `ReservationExpiredError` | 409 |
-| `IdempotencyKeyReusedError`, `DeadLetterAlreadyHandledError` | 409 |
-| Invalid request, detected by FastAPI | 422 |
-| `MessagePublishError`, `StorageUnavailableError` | 503 |
+`tests/unit/api/test_openapi.py` checks this list on every endpoint and field. New errors of the core
+are mapped to a status in `src/ticketing/adapters/inbound/api/errors.py`.

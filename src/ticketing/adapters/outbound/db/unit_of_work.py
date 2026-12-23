@@ -4,10 +4,12 @@ from types import TracebackType
 from typing import Self
 
 from sqlalchemy.exc import InterfaceError, OperationalError
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from ticketing.adapters.outbound.db.repositories import (
     PostgresDeadLetterRepository,
+    PostgresEventRepository,
     PostgresInbox,
     PostgresOrderRepository,
     PostgresOutbox,
@@ -16,13 +18,16 @@ from ticketing.adapters.outbound.db.repositories import (
 )
 from ticketing.application.errors import StorageUnavailableError
 
-# OperationalError also covers deadlocks and serialization failures.
-_TRANSIENT_ERRORS = (OperationalError, InterfaceError)
+# OperationalError also covers deadlocks and serialization failures. PoolTimeoutError means that
+# every connection of this process stayed busy for too long.
+_TRANSIENT_ERRORS = (OperationalError, InterfaceError, PoolTimeoutError)
 
 
 def create_engine(url: str, pool_size: int) -> AsyncEngine:
     """Cap connections at ``pool_size``, so extra work waits instead of hitting PostgreSQL."""
-    return create_async_engine(url, pool_size=pool_size, max_overflow=0, pool_pre_ping=True)
+    return create_async_engine(
+        url, pool_size=pool_size, max_overflow=0, pool_timeout=10, pool_pre_ping=True
+    )
 
 
 @contextmanager
@@ -31,7 +36,7 @@ def translate_errors() -> Iterator[None]:
     try:
         yield
     except _TRANSIENT_ERRORS as error:
-        raise StorageUnavailableError(str(error.orig)) from error
+        raise StorageUnavailableError(str(error)) from error
 
 
 class PostgresUnitOfWork:
@@ -43,6 +48,7 @@ class PostgresUnitOfWork:
     async def __aenter__(self) -> Self:
         with translate_errors():
             await self._connection.start()
+        self.events = PostgresEventRepository(self._connection)
         self.seats = PostgresSeatRepository(self._connection)
         self.orders = PostgresOrderRepository(self._connection)
         self.payments = PostgresPaymentRepository(self._connection)
@@ -59,7 +65,7 @@ class PostgresUnitOfWork:
     ) -> None:
         await self._connection.close()  # Rolls back whatever was not committed.
         if isinstance(exc, _TRANSIENT_ERRORS):
-            raise StorageUnavailableError(str(exc.orig)) from exc
+            raise StorageUnavailableError(str(exc)) from exc
 
     async def commit(self) -> None:
         with translate_errors():

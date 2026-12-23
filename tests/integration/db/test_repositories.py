@@ -5,7 +5,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from ticketing.adapters.message_codec import encode
 from ticketing.adapters.outbound.db.tables import outbox
@@ -268,3 +268,12 @@ async def test_seats_start_available(new_uow: UnitOfWorkFactory, seed_seats: See
     async with new_uow() as uow:
         seat = await load_seat(uow, seat_id)
     assert (seat.status, seat.version) == (SeatStatus.AVAILABLE, 0)
+
+
+async def test_a_busy_connection_pool_is_a_transient_error(database_url: str) -> None:
+    engine = create_async_engine(database_url, pool_size=1, max_overflow=0, pool_timeout=0.05)
+    async with PostgresUnitOfWork(engine):
+        with pytest.raises(StorageUnavailableError):
+            async with PostgresUnitOfWork(engine):
+                pass
+    await engine.dispose()

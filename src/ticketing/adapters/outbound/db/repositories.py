@@ -20,6 +20,7 @@ from ticketing.adapters.outbound.db.tables import (
     ACTIVE_ORDER_PER_SEAT,
     ACTIVE_ORDER_PER_USER_EVENT,
     dead_letters,
+    events,
     orders,
     outbox,
     payments,
@@ -31,8 +32,8 @@ from ticketing.application.errors import (
     ConcurrentUpdateError,
     OrderAlreadyExistsError,
 )
-from ticketing.application.models import DeadLetter, DeadLetterStatus
-from ticketing.domain.entities import Order, Payment, RejectionReason, Seat
+from ticketing.application.models import DeadLetter, DeadLetterStatus, OrderSummary, OrderView
+from ticketing.domain.entities import Order, Payment, RejectionReason, Seat, TicketedEvent
 from ticketing.domain.events import Message
 from ticketing.domain.state_machine import OrderStatus, PaymentStatus, SeatStatus
 from ticketing.domain.value_objects import (
@@ -51,10 +52,56 @@ _REJECTION_BY_INDEX: dict[str | None, RejectionReason] = {
 }
 
 
+class PostgresEventRepository:
+    def __init__(self, connection: AsyncConnection) -> None:
+        self._connection = connection
+
+    async def add(self, event: TicketedEvent) -> None:
+        await self._connection.execute(
+            insert(events).values(id=event.id, name=event.name, starts_at=event.starts_at)
+        )
+
+    async def get(self, event_id: EventId) -> TicketedEvent | None:
+        row = (
+            await self._connection.execute(select(events).where(events.c.id == event_id))
+        ).one_or_none()
+        return None if row is None else self._to_entity(row)
+
+    async def list_by_date(self, limit: int) -> Sequence[TicketedEvent]:
+        rows = await self._connection.execute(
+            select(events).order_by(events.c.starts_at, events.c.id).limit(limit)
+        )
+        return [self._to_entity(row) for row in rows]
+
+    @staticmethod
+    def _to_entity(row: Row[Any]) -> TicketedEvent:
+        return TicketedEvent(id=EventId(row.id), name=row.name, starts_at=row.starts_at)
+
+
 class PostgresSeatRepository:
     def __init__(self, connection: AsyncConnection) -> None:
         self._connection = connection
         self._loaded_versions: dict[SeatId, int] = {}
+
+    async def add_all(self, new_seats: Sequence[Seat]) -> None:
+        await self._connection.execute(
+            insert(seats),
+            [
+                {
+                    "id": seat.id,
+                    "event_id": seat.event_id,
+                    "label": seat.label,
+                    "price_cents": seat.price.cents,
+                    "status": seat.status,
+                    "version": seat.version,
+                }
+                for seat in new_seats
+            ],
+        )
+
+    async def list_by_event(self, event_id: EventId) -> Sequence[Seat]:
+        rows = await self._connection.execute(select(seats).where(seats.c.event_id == event_id))
+        return [self._to_entity(row) for row in rows]
 
     async def get(self, seat_id: SeatId) -> Seat | None:
         return await self._fetch(select(seats).where(seats.c.id == seat_id))
@@ -77,8 +124,9 @@ class PostgresSeatRepository:
 
     async def _fetch(self, query: Select[Any]) -> Seat | None:
         row = (await self._connection.execute(query)).one_or_none()
-        if row is None:
-            return None
+        return None if row is None else self._to_entity(row)
+
+    def _to_entity(self, row: Row[Any]) -> Seat:
         seat = Seat(
             id=SeatId(row.id),
             event_id=EventId(row.event_id),
@@ -103,6 +151,33 @@ class PostgresOrderRepository:
         return await self._fetch(
             select(orders).where(orders.c.id == order_id).with_for_update(key_share=True)
         )
+
+    async def list_by_user(self, user_id: UserId, limit: int) -> Sequence[OrderSummary]:
+        rows = await self._connection.execute(
+            select(
+                orders,
+                events.c.name.label("event_name"),
+                events.c.starts_at.label("event_starts_at"),
+                seats.c.label.label("seat_label"),
+            )
+            .join(events, events.c.id == orders.c.event_id)
+            .join(seats, seats.c.id == orders.c.seat_id)
+            .where(orders.c.user_id == user_id)
+            .order_by(orders.c.created_at.desc(), orders.c.id)
+            .limit(limit)
+        )
+        return [
+            OrderSummary(
+                order=OrderView.of(self._to_entity(row)),
+                event_name=row.event_name,
+                event_starts_at=row.event_starts_at,
+                seat_label=row.seat_label,
+                amount_cents=row.amount_cents,
+                idempotency_key=row.idempotency_key,
+                created_at=row.created_at,
+            )
+            for row in rows
+        ]
 
     async def lock_expired(self, now: datetime, limit: int) -> Sequence[Order]:
         rows = await self._connection.execute(

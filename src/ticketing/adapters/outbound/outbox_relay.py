@@ -3,12 +3,14 @@
 import asyncio
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 import structlog
 from sqlalchemy import Row, func, select, update
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from ticketing.adapters import metrics
 from ticketing.adapters.message_codec import to_bytes
 from ticketing.adapters.outbound.db.tables import outbox
 from ticketing.adapters.outbound.db.unit_of_work import translate_errors
@@ -83,6 +85,10 @@ class OutboxRelay:
                         .limit(self._batch_size)
                     )
                 ).all()
+                oldest = rows[0].created_at if rows else None
+                metrics.OUTBOX_DELAY_SECONDS.set(
+                    0 if oldest is None else (datetime.now(UTC) - oldest).total_seconds()
+                )
                 if not rows:
                     return BatchResult()
 

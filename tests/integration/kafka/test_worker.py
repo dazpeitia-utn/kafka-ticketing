@@ -3,13 +3,14 @@
 import asyncio
 import time
 from collections import Counter, defaultdict
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Collection
 from contextlib import asynccontextmanager
 from uuid import uuid4
 
 import pytest
 from confluent_kafka import Consumer, TopicPartition
 
+from ticketing.adapters import metrics
 from ticketing.adapters.inbound.kafka.worker import (
     ConsumerWorker,
     PausePartition,
@@ -29,10 +30,15 @@ async def produce(config: dict[str, str], topic: str, count: int, keys: int = 10
 
 @asynccontextmanager
 async def running(
-    config: dict[str, str], group: str, topic: str, handler: RecordHandler
+    config: dict[str, str],
+    group: str,
+    topic: str,
+    handler: RecordHandler,
+    replay_topics: Collection[str] = (),
 ) -> AsyncIterator[None]:
     stop = asyncio.Event()
-    task = asyncio.create_task(ConsumerWorker(config, group, [topic], handler).run(stop))
+    worker = ConsumerWorker(config, group, [topic], handler, replay_topics=replay_topics)
+    task = asyncio.create_task(worker.run(stop))
     try:
         yield
     finally:
@@ -149,3 +155,40 @@ async def test_a_second_worker_takes_over_part_of_the_partitions(
 
     total = await asyncio.to_thread(committed, kafka_config, group, topic)
     assert sum(seen.values()) == total  # Nothing lost or repeated in a clean handover.
+
+
+async def test_replayed_topics_start_from_the_beginning_every_time(
+    kafka_config: dict[str, str], topic: str, group: str
+) -> None:
+    await produce(kafka_config, topic, 30)
+    for _ in range(2):
+        seen: list[bytes | None] = []
+
+        async def handler(record: Record, seen: list[bytes | None] = seen) -> None:
+            seen.append(record.value)
+
+        async with running(kafka_config, group, topic, handler, replay_topics=[topic]):
+            await eventually(lambda seen=seen: len(seen) >= 30)  # type: ignore[misc]
+        assert len(set(seen)) == len(seen) == 30
+
+
+async def test_the_lag_is_published(kafka_config: dict[str, str], topic: str, group: str) -> None:
+    await produce(kafka_config, topic, 30, keys=1)
+    release = asyncio.Event()
+
+    async def handler(record: Record) -> None:
+        if record.offset == 5 and not release.is_set():
+            raise PausePartition(0.1)
+
+    def lag() -> float | None:
+        for metric in metrics.CONSUMER_LAG.collect():
+            for sample in metric.samples:
+                if sample.labels["group"] == group:
+                    return sample.value
+        return None
+
+    async with running(kafka_config, group, topic, handler):
+        await eventually(lambda: lag() == 25)
+        release.set()
+        await eventually(lambda: lag() == 0)
+    assert lag() is None  # A stopped worker leaves no stale value behind.

@@ -3,9 +3,11 @@
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
+from typing import Self
 from uuid import UUID
 
-from ticketing.domain.state_machine import OrderStatus
+from ticketing.domain.entities import Order, Seat
+from ticketing.domain.state_machine import OrderStatus, SeatStatus
 from ticketing.domain.value_objects import EventId, OrderId, SeatId, UserId
 
 
@@ -22,6 +24,56 @@ class OrderView:
     expires_at: datetime | None
     updated_at: datetime
     version: int
+
+    @classmethod
+    def of(cls, order: Order) -> Self:
+        return cls(
+            order_id=order.id,
+            user_id=order.user_id,
+            event_id=order.event_id,
+            seat_id=order.seat_id,
+            status=order.status,
+            reason=order.failure_reason,
+            expires_at=order.expires_at,
+            updated_at=order.updated_at,
+            version=order.version,
+        )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class OrderSummary:
+    """An order with what a buyer needs to recognize it in a list."""
+
+    order: OrderView
+    event_name: str
+    event_starts_at: datetime
+    seat_label: str
+    amount_cents: int
+    idempotency_key: str
+    created_at: datetime
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SeatView:
+    """What the seat map shows about a seat."""
+
+    seat_id: SeatId
+    event_id: EventId
+    label: str
+    price_cents: int
+    status: SeatStatus
+    version: int
+
+    @classmethod
+    def of(cls, seat: Seat) -> Self:
+        return cls(
+            seat_id=seat.id,
+            event_id=seat.event_id,
+            label=seat.label,
+            price_cents=seat.price.cents,
+            status=seat.status,
+            version=seat.version,
+        )
 
 
 @dataclass(frozen=True, slots=True)

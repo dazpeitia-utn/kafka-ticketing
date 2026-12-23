@@ -2,32 +2,38 @@
 
 These are the main flows. The [architecture](architecture.md) explains each component.
 
-The REST API is planned. Its steps show how it will connect to the parts that already work.
-
 ## 1. Successful purchase
 
 ```mermaid
 sequenceDiagram
     autonumber
     actor User
-    participant API as API (planned)
+    participant API as API
     participant Kafka
     participant RW as Reservation worker
     participant DB as PostgreSQL
     participant Relay as Outbox relay
     participant PW as Payment worker
     participant Gateway as Payment gateway
+    participant Projector
+    participant Redis
 
     User->>API: Book a seat
+    API->>Redis: Check the limit and the seat, lock it, save QUEUED
     API->>Kafka: ticket.reservation.requested, key seat_id
     Kafka-->>API: Acknowledged
     API-->>User: 202 Accepted with the order id
+    User->>API: Follow the order live
 
     Kafka->>RW: Reservation requested
     RW->>DB: Save inbox, order, seat HELD and outbox in one transaction
     RW->>Kafka: Commit offset
     Relay->>DB: Read pending messages
     Relay->>Kafka: ticket.order.events PENDING_PAYMENT and event.seat.state HELD
+    Kafka->>Projector: Order and seat changes
+    Projector->>Redis: Save the new status and announce it
+    Redis-->>API: Order changed
+    API-->>User: PENDING_PAYMENT
 
     User->>API: Pay the order
     API->>DB: Save PAYMENT_PROCESSING, payment and outbox in one transaction
@@ -41,6 +47,9 @@ sequenceDiagram
     PW->>DB: Save CONFIRMED, seat SOLD and outbox in one transaction
     PW->>Kafka: Commit offset
     Relay->>Kafka: ticket.order.events CONFIRMED and event.seat.state SOLD
+    Kafka->>Projector: Order and seat changes
+    Projector->>Redis: Save the new status and announce it
+    API-->>User: CONFIRMED, and the stream ends
 ```
 
 No database lock is held while the gateway answers.
@@ -49,8 +58,9 @@ No database lock is held while the gateway answers.
 
 ### Two users want the same seat
 
-Both requests share the key `seat_id`, so one worker normally processes them one after the other. If
-they ever run at the same time, the unique index decides.
+The API lets in one request per seat at a time, and answers `409` to the rest. If two get through,
+they share the key `seat_id`, so one worker normally processes them one after the other. If they ever
+run at the same time, the unique index decides.
 
 ```mermaid
 sequenceDiagram
@@ -151,7 +161,7 @@ released at once, without retries.
 sequenceDiagram
     autonumber
     actor User
-    participant API as API (planned)
+    participant API as API
     participant EW as Expiration worker
     participant DB as PostgreSQL
     participant Relay as Outbox relay
@@ -171,7 +181,7 @@ sequenceDiagram
     User->>API: Pay after the deadline
     API->>DB: Lock and check the order
     DB-->>API: Hold expired
-    API-->>User: Payment refused, nothing is charged
+    API-->>User: 409 Conflict, nothing is charged
 ```
 
 The order row is locked both to pay and to expire, so only one of them can win. Several expiration

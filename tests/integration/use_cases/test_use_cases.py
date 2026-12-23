@@ -2,7 +2,7 @@
 
 import asyncio
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from uuid import uuid4
 
@@ -11,6 +11,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from ticketing.adapters.outbound.db.tables import orders, outbox, processed_events
+from ticketing.adapters.outbound.payment.simulated import SimulatedPaymentGateway
 from ticketing.application.errors import (
     DeadLetterAlreadyHandledError,
     DeadLetterNotFoundError,
@@ -24,6 +25,7 @@ from ticketing.application.models import (
     ChargeResult,
     DeadLetter,
     DeadLetterStatus,
+    OrderView,
 )
 from ticketing.application.ports.persistence import UnitOfWorkFactory
 from ticketing.application.use_cases.dead_letters import (
@@ -38,7 +40,7 @@ from ticketing.application.use_cases.release_expired_reservations import (
 )
 from ticketing.application.use_cases.request_payment import RequestOrderPayment
 from ticketing.application.use_cases.reserve_ticket import ReserveTicket
-from ticketing.domain.commands import RequestPayment, RequestReservation
+from ticketing.domain.commands import PaymentScenario, RequestPayment, RequestReservation
 from ticketing.domain.entities import Order, Seat
 from ticketing.domain.exceptions import InvalidStateTransitionError, ReservationExpiredError
 from ticketing.domain.state_machine import OrderStatus, PaymentStatus, SeatStatus
@@ -74,7 +76,9 @@ class FakeGateway:
     script: list[ChargeResult | Exception] = field(default_factory=list)
     calls: list[PaymentId] = field(default_factory=list)
 
-    async def charge(self, payment_id: PaymentId, amount: Money) -> ChargeResult:
+    async def charge(
+        self, payment_id: PaymentId, amount: Money, scenario: PaymentScenario | None = None
+    ) -> ChargeResult:
         self.calls.append(payment_id)
         await asyncio.sleep(0.01)
         answer = self.script.pop(0) if self.script else ChargeApproved(f"ref-{payment_id}")
@@ -363,7 +367,7 @@ async def test_a_double_click_requests_one_payment(
         return_exceptions=True,
     )
 
-    assert {type(result) for result in results} == {type(None), InvalidStateTransitionError}
+    assert {type(result) for result in results} == {OrderView, InvalidStateTransitionError}
     assert await count(engine, outbox) == before + 2  # New status and payment command.
 
 
@@ -424,6 +428,27 @@ async def test_exhausted_payments_go_to_review_and_a_replay_resolves_them(
     await system.pay(message)  # What the worker does when the message is replayed.
     assert (await system.order(message.order_id)).status is OrderStatus.CONFIRMED
     assert len(set(system.gateway.calls)) == 1
+
+
+async def test_a_simulated_outage_ends_once_the_order_is_in_review(
+    system: System, seed_seats: SeedSeats
+) -> None:
+    [seat_id] = await seed_seats(1)
+    message = replace(await system.paying(seat_id), scenario=PaymentScenario.TIMEOUT)
+    pay = ProcessPayment(system.new_uow, SimulatedPaymentGateway(), system.clock)
+    for _ in range(3):  # The first attempt and its retries.
+        with pytest.raises(GatewayTimeoutError):
+            await pay(message)
+    async with system.new_uow() as uow:
+        order = await uow.orders.get_for_update(message.order_id)
+        assert order is not None
+        order.send_to_review("GatewayTimeoutError", system.clock.now())
+        await uow.orders.save(order)
+        await uow.commit()
+
+    await pay(message)  # Replayed by an operator.
+    assert (await system.order(message.order_id)).status is OrderStatus.CONFIRMED
+    assert (await system.seat(seat_id)).status is SeatStatus.SOLD
 
 
 async def test_a_dead_letter_does_not_touch_a_finished_order(

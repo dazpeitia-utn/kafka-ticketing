@@ -6,11 +6,15 @@ requires-python = ">=3.12"
 dependencies = [
     "alembic>=1.13",
     "confluent-kafka>=2.6",
+    "fastapi>=0.115",
+    "prometheus-client>=0.21",
     "psycopg[binary]>=3.2",
     "pydantic>=2.8",
     "pydantic-settings>=2.4",
+    "redis>=5.2",
     "sqlalchemy[asyncio]>=2.0",
     "structlog>=24.4",
+    "uvicorn>=0.32",
 ]
 
 [project.scripts]
@@ -18,6 +22,7 @@ ticketing = "ticketing.infrastructure.cli:main"
 
 [dependency-groups]
 dev = [
+    "httpx>=0.27",
     "import-linter>=2.0",
     "mypy>=1.11",
     "pgserver>=0.1.4 ; python_full_version < '3.13'",

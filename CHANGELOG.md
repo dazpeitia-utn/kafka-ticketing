@@ -18,6 +18,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Seven Kafka topics, created by `ticketing create-topics`, including the compacted topic
   `event.seat.state`.
 - Idempotent Kafka producer, for local clusters and managed clusters with SASL_SSL.
+- REST API to list events and seats, book, follow and pay an order, with Swagger UI and ReDoc.
+- Endpoints to get one event and to list the orders of a user with their event and seat.
+- Demo mode, where a buyer can choose the result of a payment: approved, declined, timeout or
+  unavailable.
+- Live order status through server-sent events.
+- Admin endpoints to create events and to list, replay and discard failed messages.
+- Projector worker, which copies orders and seats to Redis and rebuilds the seat map on every start.
+- Queue position, a limit of bookings per user and a short lock per seat, all in Redis.
+- `/health` and `/ready` endpoints.
+- Prometheus metrics in the API and every worker, including consumer lag, and a Prometheus server in
+  Docker Compose.
+- `ticketing create-event` command.
 - Reservation, payment and expiration workers.
 - Retry topics with delays of 5 and 30 seconds, and a dead letter queue.
 - `ticketing dlq` command to list, replay and discard failed messages.
@@ -26,5 +38,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Hourly cleanup of published outbox messages after 7 days and inbox entries after 30 days.
 - Docker Compose environment with Kafka in KRaft mode, PostgreSQL, Redis and Kafka UI.
 - Project documentation: README, architecture, sequence diagrams, API guide and this changelog.
+
+### Changed
+
+- Logs from libraries are JSON too, like the rest.
+
+### Fixed
+
+- Running out of PostgreSQL connections pauses the work, instead of sending messages to the dead
+  letter queue.
+- `ticketing create-topics` tries again when the first connection to the cluster is replaced.
 
 [Unreleased]: https://github.com/dazpeitia-utn/kafka-ticketing/commits/main

@@ -3,8 +3,6 @@
 The system sells each seat once, even when many users want it at the same time. Kafka absorbs the
 traffic spikes and PostgreSQL makes the final decision.
 
-Dashed lines and the word "planned" mark parts that are not built yet.
-
 ## Components
 
 ```mermaid
@@ -12,8 +10,8 @@ flowchart TB
     client["Client"]
 
     subgraph entry["Entry point"]
-        api["REST API and SSE (planned)"]
-        redis[("Redis (planned use)")]
+        api["REST API and SSE"]
+        redis[("Redis")]
     end
 
     subgraph commands["Command topics"]
@@ -43,12 +41,12 @@ flowchart TB
         seatState[["event.seat.state"]]
     end
 
-    projector["Projector (planned)"]
+    projector["Projector"]
 
-    client -.-> api
-    api -.-> redis
-    api -.-> reservationTopic
-    api -.-> db
+    client --> api
+    api --> redis
+    api --> reservationTopic
+    api --> db
 
     reservationTopic --> reservation
     paymentTopic --> payment
@@ -71,9 +69,9 @@ flowchart TB
     dlq --> dlqWorker
     dlqWorker --> db
 
-    orderEvents -.-> projector
-    seatState -.-> projector
-    projector -.-> redis
+    orderEvents --> projector
+    seatState --> projector
+    projector --> redis
 ```
 
 Any failed message can take either route: temporary errors go to the retry topics, and permanent
@@ -81,12 +79,14 @@ errors or exhausted retries go to the DLQ.
 
 | Process | Consumer group | Responsibility |
 | --- | --- | --- |
+| `api` | none | Accepts bookings and payments, and shows their status |
 | `outbox-relay` | none | Publishes the outbox to Kafka |
 | `reservation-worker` | `reservation-worker` | Holds the seat or stores why it could not |
 | `payment-worker` | `payment-worker` | Charges the order, then sells or releases the seat |
 | `retry-worker` | `retry-worker` | Waits, then returns messages to their original topic |
 | `dlq-worker` | `dlq-worker` | Stores failed messages and sends uncertain payments to review |
 | `expiration-worker` | none | Releases unpaid seats every second and deletes old history every hour |
+| `projector` | `projector` | Copies orders and seats to Redis for the API |
 
 All of them run from the same image, with a different command.
 
@@ -102,8 +102,8 @@ flowchart TB
     end
 
     subgraph adapters["adapters"]
-        inbound["Inbound: Kafka consumers, periodic tasks, API (planned)"]
-        outbound["Outbound: PostgreSQL, Kafka, payment gateway, Redis (planned)"]
+        inbound["Inbound: Kafka consumers, periodic tasks, API"]
+        outbound["Outbound: PostgreSQL, Kafka, payment gateway, Redis"]
     end
 
     subgraph application["application"]
@@ -128,7 +128,7 @@ flowchart TB
 | --- | --- | --- |
 | Domain | `src/ticketing/domain` | Business rules, in plain Python |
 | Application | `src/ticketing/application` | Use cases and the interfaces they need |
-| Adapters | `src/ticketing/adapters` | Kafka, PostgreSQL and gateway code |
+| Adapters | `src/ticketing/adapters` | HTTP, Kafka, PostgreSQL, Redis and gateway code |
 | Infrastructure | `src/ticketing/infrastructure` | Settings and process startup |
 
 ## Order lifecycle
@@ -151,7 +151,7 @@ stateDiagram-v2
     PAYMENT_FAILED --> [*]
 ```
 
-- `QUEUED` never reaches the database. The planned API will keep it in Redis.
+- `QUEUED` never reaches the database. The API keeps it in Redis for a day.
 - An order cannot expire once its payment is requested. The queue may be slow, and the user paid in
   time.
 - `PAYMENT_REVIEW` keeps the seat held, because the user may have been charged.
@@ -162,10 +162,10 @@ Seats move between `AVAILABLE`, `HELD` and `SOLD`.
 
 | Topic | Key | Partitions | Retention | Producer | Consumer |
 | --- | --- | --- | --- | --- | --- |
-| `ticket.reservation.requested` | `seat_id` | 6 | 1 day | API (planned) | `reservation-worker` |
+| `ticket.reservation.requested` | `seat_id` | 6 | 1 day | `api` | `reservation-worker` |
 | `ticket.payment.requested` | `user_id` | 6 | 3 days | `outbox-relay` | `payment-worker` |
-| `ticket.order.events` | `order_id` | 6 | 7 days | `outbox-relay` | Projector (planned) |
-| `event.seat.state` | `seat_id` | 6 | Compacted | `outbox-relay` | Projector (planned) |
+| `ticket.order.events` | `order_id` | 6 | 7 days | `outbox-relay` | `projector` |
+| `event.seat.state` | `seat_id` | 6 | Compacted | `outbox-relay` | `projector` |
 | `ticket.retry.5s` | original key | 3 | 1 day | Workers | `retry-worker` |
 | `ticket.retry.30s` | original key | 3 | 1 day | Workers | `retry-worker` |
 | `ticket.dlq` | original key | 3 | 14 days | Workers | `dlq-worker` |
@@ -175,8 +175,8 @@ more, topics also require 2 replicas in sync.
 
 - **Why `seat_id`?** Requests for one seat are processed one by one. With `event_id`, a popular
   event would use a single partition.
-- **Why a compacted topic?** Kafka keeps the latest state of each seat, so a new consumer can rebuild
-  the seat map from the topic alone.
+- **Why a compacted topic?** Kafka keeps the latest state of each seat, so the projector
+  rebuilds the seat map from the topic alone. It reads the whole topic on every start.
 
 ### Message format
 
@@ -192,6 +192,9 @@ more, topics also require 2 replicas in sync.
   }
 }
 ```
+
+`payment.requested` has one more field, `scenario`, only when a demo chooses the result of the
+payment.
 
 | Header | Present in | Meaning |
 | --- | --- | --- |
@@ -272,6 +275,42 @@ Messages are delivered at least once, and duplicates have no effect.
 If the PostgreSQL connection of a relay drops while it is publishing, another relay can take over
 and an old message may arrive late. Messages carry a `version` so consumers can ignore it.
 
+## Redis
+
+Redis makes the API fast, and it never decides who gets a seat. PostgreSQL does.
+
+| Data | Purpose | If it is lost |
+| --- | --- | --- |
+| Order status | Answers queries and feeds the live streams | Read from PostgreSQL. A queued order appears once it is processed |
+| Seat map | Shows the seats of an event | Read from PostgreSQL. Restart the projector to fill it again |
+| Queue | Tells users how many are in front of them | The position is not shown |
+| Seat lock | Lets one request per seat enter the queue, for up to 10 seconds | More requests reach the worker, which rejects them |
+| Booking count | Limits the bookings of each user | The count starts again |
+
+Order and seat updates carry a version, and Redis ignores the ones older than what it has.
+
+All the live streams of an API process share one Redis connection, so the number
+of buyers waiting is not limited by the connections to Redis.
+
+## Metrics
+
+The API serves them at `/metrics`, and each worker on `METRICS_PORT`. Docker Compose includes a
+Prometheus server that collects them all.
+
+| Metric | Meaning |
+| --- | --- |
+| `ticketing_http_requests_total` | Requests by method, route and status |
+| `ticketing_http_request_seconds` | Time until the response starts |
+| `ticketing_messages_produced_total` | Messages sent to Kafka, by topic and result |
+| `ticketing_messages_consumed_total` | Records handled, by group, topic and outcome |
+| `ticketing_message_processing_seconds` | Time to handle one record |
+| `ticketing_messages_forwarded_total` | Failed records moved to a retry topic or the DLQ |
+| `ticketing_consumer_lag` | Records waiting, by group and partition |
+| `ticketing_outbox_delay_seconds` | Age of the oldest message waiting in the outbox |
+
+A worker reports the lag of a partition after it reads its first record. For partitions without a
+running worker, look at Kafka UI.
+
 ## Failures
 
 | Failure | What happens |
@@ -279,6 +318,8 @@ and an old message may arrive late. Messages carry a `version` so consumers can 
 | Temporary error, such as a gateway timeout | Retry after 5 seconds, then after 30, then DLQ |
 | Unreadable message, broken rule or bug | Straight to the DLQ |
 | PostgreSQL is down | The partition waits and tries again every second |
+| Redis is down | The API answers `503` and the projector waits. The other workers continue |
+| Kafka is down | Bookings answer `503`. Payments are saved and wait in the outbox |
 | Kafka rejects a retry or DLQ message | The partition waits and the record is kept |
 
 A database outage does not use the retry topics. Every message would fail, and all of them would end

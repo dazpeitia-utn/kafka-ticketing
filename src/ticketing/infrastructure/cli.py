@@ -5,16 +5,24 @@ import asyncio
 import json
 import signal
 import sys
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 import structlog
+import uvicorn
+from prometheus_client import start_http_server
 
+from ticketing.adapters.inbound.api.app import create_app
+from ticketing.adapters.outbound.clock import SystemClock
+from ticketing.adapters.outbound.db.unit_of_work import PostgresUnitOfWorkFactory
 from ticketing.adapters.outbound.kafka.admin import create_topics
 from ticketing.adapters.topics import TOPICS
 from ticketing.application.errors import ApplicationError
 from ticketing.application.models import DeadLetter, DeadLetterStatus
+from ticketing.application.use_cases.create_event import CreateEvent, seat_labels
+from ticketing.domain.value_objects import Money
 from ticketing.infrastructure import container, workers
-from ticketing.infrastructure.config import KafkaSettings
+from ticketing.infrastructure.config import ApiSettings, KafkaSettings, MetricsSettings
 from ticketing.infrastructure.logging import configure_logging
 
 log = structlog.get_logger(__name__)
@@ -26,6 +34,7 @@ WORKERS: dict[str, workers.Worker] = {
     "retry-worker": workers.retry_worker,
     "dlq-worker": workers.dlq_worker,
     "expiration-worker": workers.expiration_worker,
+    "projector": workers.projector,
 }
 
 
@@ -35,6 +44,10 @@ def main() -> None:
     structlog.contextvars.bind_contextvars(process=arguments.command)
     if arguments.command == "create-topics":
         _create_topics()
+    elif arguments.command == "api":
+        _run_api()
+    elif arguments.command == "create-event":
+        asyncio.run(_create_event(arguments))
     elif arguments.command == "dlq":
         try:
             asyncio.run(_manage_dead_letters(arguments))
@@ -48,6 +61,12 @@ def _parse_arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="ticketing")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("create-topics", help="create the missing Kafka topics")
+    commands.add_parser("api", help="run the HTTP API")
+    event = commands.add_parser("create-event", help="put an event on sale")
+    event.add_argument("name")
+    event.add_argument("--rows", type=int, default=5)
+    event.add_argument("--seats-per-row", type=int, default=10)
+    event.add_argument("--price-cents", type=int, default=5_000)
     for name in WORKERS:
         commands.add_parser(name, help=f"run the {name} process")
 
@@ -70,7 +89,40 @@ def _create_topics() -> None:
     log.info("topics_ready", created=created, total=len(TOPICS))
 
 
+def _run_api() -> None:
+    settings = ApiSettings()
+    app = create_app(
+        container.api_services,
+        settings.admin_key.get_secret_value(),
+        [origin.strip() for origin in settings.cors_origins.split(",") if origin.strip()],
+    )
+    uvicorn.run(
+        app,
+        host=settings.host,
+        port=settings.port,
+        log_config=None,
+        access_log=False,
+        # Live streams never end by themselves.
+        timeout_graceful_shutdown=5,
+    )
+
+
+async def _create_event(arguments: argparse.Namespace) -> None:
+    async with container.database(pool_size=1) as engine:
+        create_event = CreateEvent(PostgresUnitOfWorkFactory(engine), SystemClock())
+        event = await create_event(
+            arguments.name,
+            datetime.now(UTC) + timedelta(days=30),
+            seat_labels(arguments.rows, arguments.seats_per_row),
+            Money(arguments.price_cents),
+        )
+    log.info("event_created", id=str(event.id), name=event.name)
+
+
 async def _run_worker(worker: workers.Worker) -> None:
+    metrics_port = MetricsSettings().port
+    if metrics_port:
+        start_http_server(metrics_port)
     log.info("started")
     await worker(_stop_on_signal())
     log.info("stopped")

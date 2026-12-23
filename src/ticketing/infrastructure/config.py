@@ -3,7 +3,7 @@
 from datetime import timedelta
 from typing import Annotated, Literal, Self
 
-from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _DRIVER = "postgresql+psycopg://"
@@ -90,3 +90,33 @@ class PaymentSettings(BaseSettings):
     decline_rate: Rate = 0
     unavailable_rate: Rate = 0
     timeout_rate: Rate = 0
+
+
+class RedisSettings(BaseSettings):
+    model_config = SettingsConfigDict(env_prefix="REDIS_", env_file=".env", extra="ignore")
+
+    url: SecretStr
+
+
+class MetricsSettings(BaseSettings):
+    model_config = SettingsConfigDict(env_prefix="METRICS_", env_file=".env", extra="ignore")
+
+    # Workers serve their metrics here. 0 turns them off. The API always serves /metrics.
+    port: int = Field(default=0, ge=0, le=65_535)
+
+
+class ApiSettings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_prefix="API_", env_file=".env", extra="ignore", populate_by_name=True
+    )
+
+    admin_key: SecretStr = Field(min_length=8)
+    host: str = "127.0.0.1"
+    # Hosting platforms such as Railway and Render choose the port through PORT.
+    port: int = Field(default=8000, validation_alias=AliasChoices("API_PORT", "PORT"))
+    # Lets buyers choose the result of a payment. Never turn it on with a real gateway.
+    demo_mode: bool = False
+    # Web pages allowed to call the API, separated by commas.
+    cors_origins: str = ""
+    rate_limit: int = Field(default=20, ge=1)
+    rate_window_seconds: int = Field(default=10, ge=1)
