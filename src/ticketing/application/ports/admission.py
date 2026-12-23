@@ -10,7 +10,9 @@ from ticketing.domain.value_objects import EventId, OrderId, SeatId, UserId
 
 
 class RateLimiter(Protocol):
-    async def allow(self, user_id: UserId) -> bool: ...
+    async def acquire(self, user_id: UserId) -> int | None:
+        """Count a request. Return the seconds to wait if it is over the limit, or ``None``."""
+        ...
 
 
 class LockService(Protocol):

@@ -8,6 +8,8 @@ x-app: &app
   environment:
     DATABASE_URL: postgresql://ticketing:ticketing@postgres:5432/ticketing
     KAFKA_BOOTSTRAP_SERVERS: kafka:19092
+    REDIS_URL: redis://redis:6379/0
+    METRICS_PORT: 9100
     BOOKING_HOLD_SECONDS: ${BOOKING_HOLD_SECONDS:-120}
     PAYMENT_LATENCY_MS: ${PAYMENT_LATENCY_MS:-200}
     PAYMENT_DECLINE_RATE: ${PAYMENT_DECLINE_RATE:-0}
@@ -127,6 +129,58 @@ services:
   expiration-worker:
     <<: *worker
     command: ["ticketing", "expiration-worker"]
+
+  projector:
+    <<: *worker
+    command: ["ticketing", "projector"]
+    depends_on:
+      create-topics:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+
+  api:
+    <<: *app
+    command: ["ticketing", "api"]
+    environment:
+      DATABASE_URL: postgresql://ticketing:ticketing@postgres:5432/ticketing
+      KAFKA_BOOTSTRAP_SERVERS: kafka:19092
+      REDIS_URL: redis://redis:6379/0
+      API_HOST: 0.0.0.0
+      API_PORT: 8000
+      # Only for local use. Set your own key anywhere else.
+      API_ADMIN_KEY: ${API_ADMIN_KEY:-local-admin-key}
+      # Lets buyers choose the result of a payment
+      API_DEMO_MODE: ${API_DEMO_MODE:-true}
+      API_CORS_ORIGINS: ${API_CORS_ORIGINS:-http://localhost:3000,http://localhost:5173}
+      API_RATE_LIMIT: ${API_RATE_LIMIT:-20}
+      API_RATE_WINDOW_SECONDS: ${API_RATE_WINDOW_SECONDS:-10}
+    ports:
+      - "127.0.0.1:${API_PORT:-8000}:8000"
+    restart: unless-stopped
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      create-topics:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request as r; r.urlopen('http://127.0.0.1:8000/ready', timeout=5)"
+      interval: 5s
+      timeout: 6s
+      retries: 10
+
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    volumes:
+      - ./docker/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"
 
   kafka-ui:
     image: kafbat/kafka-ui:v1.5.1

@@ -4,6 +4,7 @@ from typing import Protocol
 
 from confluent_kafka import KafkaError, KafkaException, Message, Producer
 
+from ticketing.adapters import metrics
 from ticketing.adapters.message_codec import SCHEMA_VERSION, encode, to_bytes
 from ticketing.application.errors import MessagePublishError
 from ticketing.domain.events import Message as DomainMessage
@@ -59,6 +60,8 @@ class KafkaProducer:
         def settle(error: KafkaError | None) -> None:
             if delivered.done():  # The caller was cancelled.
                 return
+            result = "ok" if error is None else "error"
+            metrics.PRODUCED.labels(topic, result).inc()
             if error is None:
                 delivered.set_result(None)
             else:
@@ -81,6 +84,13 @@ class KafkaProducer:
         except KafkaException as error:
             raise _to_exception(error.args[0]) from error
         await delivered
+
+    async def check(self) -> None:
+        """Raise ``MessagePublishError`` if the cluster does not answer."""
+        try:
+            await asyncio.to_thread(self._producer.list_topics, timeout=2)
+        except KafkaException as error:
+            raise _to_exception(error.args[0]) from error
 
     async def close(self) -> None:
         """Wait for pending messages, then stop. Safe to call twice."""

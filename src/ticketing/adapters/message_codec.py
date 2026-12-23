@@ -56,6 +56,8 @@ class _Route[M: Message]:
         data = self._adapter.dump_python(message, mode="json")
         if "idempotency_key" in data:  # Send the plain text, not the value object.
             data["idempotency_key"] = data["idempotency_key"]["value"]
+        if data.get("scenario", "") is None:  # Only demo payments carry it.
+            del data["scenario"]
         payload = {
             "message_id": data.pop("message_id"),
             "type": self.name,

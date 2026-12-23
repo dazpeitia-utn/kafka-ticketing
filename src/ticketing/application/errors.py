@@ -26,6 +26,10 @@ class SeatNotFoundError(PermanentError):
     pass
 
 
+class EventNotFoundError(PermanentError):
+    pass
+
+
 class DeadLetterNotFoundError(PermanentError):
     pass
 
@@ -42,6 +46,22 @@ class ActiveOrderExistsError(ApplicationError):
         self.reason = reason
 
 
+class SeatUnavailableError(ApplicationError):
+    """The seat is taken, or another request for it is in progress."""
+
+
+class RateLimitedError(ApplicationError):
+    """The user sent too many requests."""
+
+    def __init__(self, retry_after_seconds: int) -> None:
+        super().__init__(f"too many requests, try again in {retry_after_seconds} s")
+        self.retry_after_seconds = retry_after_seconds
+
+
+class DemoModeDisabledError(ApplicationError):
+    """The request uses a feature that only exists in demos."""
+
+
 class IdempotencyKeyReusedError(ApplicationError):
     """The client reused an idempotency key for a different seat."""
 
@@ -51,7 +71,7 @@ class OrderAlreadyExistsError(ApplicationError):
 
 
 class StorageUnavailableError(TransientError):
-    """The database is unreachable or aborted the transaction.
+    """PostgreSQL or Redis is unreachable, or the transaction was aborted.
 
     Workers wait and try again in place. During an outage every message would fail, so retry
     topics would only push all of them to the DLQ.

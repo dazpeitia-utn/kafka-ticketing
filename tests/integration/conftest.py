@@ -2,8 +2,9 @@
 
 PostgreSQL: ``TEST_DATABASE_URL`` if set, or an embedded server.
 Kafka: ``TEST_KAFKA_BOOTSTRAP_SERVERS``, or localhost:9092 as published by Docker Compose.
+Redis: ``TEST_REDIS_URL``, or localhost:6379 as published by Docker Compose.
 
-Each run creates its own database and topics and deletes them at the end, so existing data
+Each run creates its own database, topics and keys and deletes them at the end, so existing data
 is safe.
 """
 
@@ -20,6 +21,8 @@ from alembic.config import Config
 from confluent_kafka import KafkaError, KafkaException
 from confluent_kafka.admin import AdminClient
 from pydantic import SecretStr
+from redis.asyncio import Redis
+from redis.exceptions import RedisError
 from sqlalchemy import create_engine as create_sync_engine
 from sqlalchemy import insert, make_url, text
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -29,7 +32,8 @@ from ticketing.adapters.outbound.db.unit_of_work import (
     PostgresUnitOfWorkFactory,
     create_engine,
 )
-from ticketing.adapters.outbound.kafka.admin import create_topics
+from ticketing.adapters.outbound.kafka.admin import call_with_retries, create_topics
+from ticketing.adapters.outbound.redis.client import create_redis
 from ticketing.adapters.topics import TopicSpec
 from ticketing.application.ports.persistence import UnitOfWorkFactory
 from ticketing.domain.value_objects import SeatId
@@ -148,9 +152,9 @@ def new_topic_name(kafka_config: dict[str, str]) -> Iterator[NewTopicName]:
     yield new
     if names:
         admin = AdminClient({**kafka_config})  # Its futures fail if it is garbage collected.
-        for future in admin.delete_topics(names).values():
+        for name in names:
             try:
-                future.result()
+                call_with_retries(lambda name=name: admin.delete_topics([name])[name].result())  # type: ignore[misc]
             except KafkaException as error:
                 # The test may not have created it.
                 if error.args[0].code() != KafkaError.UNKNOWN_TOPIC_OR_PART:
@@ -162,3 +166,26 @@ def topic(kafka_config: dict[str, str], new_topic_name: NewTopicName) -> str:
     name = new_topic_name()
     create_topics(kafka_config, [TopicSpec(name, partitions=3)], replication_factor=1)
     return name
+
+
+@pytest.fixture
+def namespace() -> str:
+    """Prefix for the Redis keys of one test."""
+    return f"test:{uuid4().hex}:"
+
+
+@pytest.fixture
+async def redis(namespace: str) -> AsyncIterator[Redis]:
+    url = os.environ.get("TEST_REDIS_URL")
+    client = create_redis(url or "redis://127.0.0.1:6379/0")
+    try:
+        await client.ping()
+    except RedisError:
+        await client.aclose()
+        if url:  # Asked for explicitly, so a missing server is a failure.
+            raise
+        pytest.skip("Redis is not running: docker compose up -d redis")
+    yield client
+    async for key in client.scan_iter(f"{namespace}*"):
+        await client.delete(key)
+    await client.aclose()

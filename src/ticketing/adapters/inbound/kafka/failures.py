@@ -6,7 +6,7 @@ from uuid import UUID, uuid4
 
 import structlog
 
-from ticketing.adapters import topics
+from ticketing.adapters import metrics, topics
 from ticketing.adapters.inbound.kafka.worker import PausePartition, Record, RecordHandler
 from ticketing.adapters.message_codec import MalformedMessageError, decode
 from ticketing.adapters.outbound.kafka.producer import MessageSender
@@ -99,6 +99,7 @@ class FailureRouter:
 
     async def _forward(self, topic: str, record: Record, headers: dict[str, str]) -> None:
         await _send_or_pause(self._sender, topic, record, headers)
+        metrics.FORWARDED.labels(headers[ORIGINAL_TOPIC], topic).inc()
         log.warning(
             "message_forwarded",
             to=topic,

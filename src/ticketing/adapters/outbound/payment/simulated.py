@@ -3,6 +3,7 @@ from random import Random
 
 from ticketing.application.errors import GatewayTimeoutError, GatewayUnavailableError
 from ticketing.application.models import ChargeApproved, ChargeDeclined, ChargeResult
+from ticketing.domain.commands import PaymentScenario
 from ticketing.domain.value_objects import Money, PaymentId
 
 
@@ -28,13 +29,26 @@ class SimulatedPaymentGateway:
         self._timeout_rate = timeout_rate
         self._random = random or Random()
 
-    async def charge(self, payment_id: PaymentId, amount: Money) -> ChargeResult:
+    async def charge(
+        self, payment_id: PaymentId, amount: Money, scenario: PaymentScenario | None = None
+    ) -> ChargeResult:
         await asyncio.sleep(self._latency_seconds)
+        match scenario or self._pick_scenario(payment_id):
+            case PaymentScenario.UNAVAILABLE:
+                raise GatewayUnavailableError("simulated 503")
+            case PaymentScenario.TIMEOUT:
+                raise GatewayTimeoutError("simulated timeout")
+            case PaymentScenario.DECLINED:
+                return ChargeDeclined("card_declined")
+            case PaymentScenario.APPROVED:
+                return ChargeApproved(f"sim_{payment_id}")
+
+    def _pick_scenario(self, payment_id: PaymentId) -> PaymentScenario:
         failure = self._random.random()
         if failure < self._unavailable_rate:
-            raise GatewayUnavailableError("simulated 503")
+            return PaymentScenario.UNAVAILABLE
         if failure < self._unavailable_rate + self._timeout_rate:
-            raise GatewayTimeoutError("simulated timeout")
+            return PaymentScenario.TIMEOUT
         if Random(payment_id.int).random() < self._decline_rate:
-            return ChargeDeclined("card_declined")
-        return ChargeApproved(f"sim_{payment_id}")
+            return PaymentScenario.DECLINED
+        return PaymentScenario.APPROVED

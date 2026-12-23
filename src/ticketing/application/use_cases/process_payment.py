@@ -4,7 +4,7 @@ from ticketing.application.ports.clock import Clock
 from ticketing.application.ports.payment import PaymentGateway
 from ticketing.application.ports.persistence import UnitOfWorkFactory
 from ticketing.application.use_cases._events import store_events
-from ticketing.domain.commands import RequestPayment
+from ticketing.domain.commands import PaymentScenario, RequestPayment
 from ticketing.domain.entities import Payment
 from ticketing.domain.state_machine import OrderStatus
 
@@ -25,14 +25,17 @@ class ProcessPayment:
         self._clock = clock
 
     async def __call__(self, command: RequestPayment) -> None:
-        payment = await self._begin(command)
-        if payment is None:
+        started = await self._begin(command)
+        if started is None:
             return
-        result = await self._gateway.charge(payment.id, payment.amount)
+        payment, scenario = started
+        result = await self._gateway.charge(payment.id, payment.amount, scenario)
         await self._finish(command, result)
 
-    async def _begin(self, command: RequestPayment) -> Payment | None:
-        """Return the payment to charge, or ``None`` if the order is already closed."""
+    async def _begin(
+        self, command: RequestPayment
+    ) -> tuple[Payment, PaymentScenario | None] | None:
+        """Return the payment and the result to simulate, or ``None`` if the order is closed."""
         async with self._new_uow() as uow:
             order = await uow.orders.get_for_update(command.order_id)
             if order is None or order.user_id != command.user_id:
@@ -45,7 +48,9 @@ class ProcessPayment:
             payment.register_attempt()
             await uow.payments.save(payment)
             await uow.commit()
-            return payment
+            # A simulated outage ends once the order is in review, so an operator can replay it.
+            in_review = order.status is OrderStatus.PAYMENT_REVIEW
+            return payment, None if in_review else command.scenario
 
     async def _finish(self, command: RequestPayment, result: ChargeResult) -> None:
         async with self._new_uow() as uow:

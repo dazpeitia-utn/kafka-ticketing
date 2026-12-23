@@ -43,6 +43,20 @@ class RejectionReason(StrEnum):
     ACTIVE_ORDER_EXISTS = "ACTIVE_ORDER_EXISTS"
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TicketedEvent:
+    """A concert, match or show with seats for sale."""
+
+    id: EventId
+    name: str
+    starts_at: datetime
+
+    def __post_init__(self) -> None:
+        if not self.name.strip():
+            raise InvalidValueError("event name cannot be blank")
+        require_aware(self.starts_at)
+
+
 @dataclass(slots=True, kw_only=True)
 class Seat:
     id: SeatId
@@ -56,6 +70,10 @@ class Seat:
     @property
     def is_available(self) -> bool:
         return self.status is SeatStatus.AVAILABLE
+
+    def announce(self, now: datetime) -> None:
+        """Record the current state of a new seat, so consumers learn that it exists."""
+        self._record_state(now)
 
     def hold(self, now: datetime) -> None:
         self._move_to(SeatStatus.HELD, now)
@@ -76,6 +94,9 @@ class Seat:
         SEAT_MACHINE.ensure(self.status, target)
         self.status = target
         self.version += 1
+        self._record_state(now)
+
+    def _record_state(self, now: datetime) -> None:
         self._events.append(
             SeatStateChanged(
                 occurred_at=now,

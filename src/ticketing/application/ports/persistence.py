@@ -12,13 +12,27 @@ from types import TracebackType
 from typing import Protocol, Self
 from uuid import UUID
 
-from ticketing.application.models import DeadLetter, DeadLetterStatus
+from ticketing.application.models import DeadLetter, DeadLetterStatus, OrderSummary
 from ticketing.application.ports.messaging import Outbox
-from ticketing.domain.entities import Order, Payment, Seat
-from ticketing.domain.value_objects import OrderId, SeatId
+from ticketing.domain.entities import Order, Payment, Seat, TicketedEvent
+from ticketing.domain.value_objects import EventId, OrderId, SeatId, UserId
+
+
+class EventRepository(Protocol):
+    async def add(self, event: TicketedEvent) -> None: ...
+
+    async def get(self, event_id: EventId) -> TicketedEvent | None: ...
+
+    async def list_by_date(self, limit: int) -> Sequence[TicketedEvent]:
+        """Return the events that start first."""
+        ...
 
 
 class SeatRepository(Protocol):
+    async def add_all(self, new_seats: Sequence[Seat]) -> None: ...
+
+    async def list_by_event(self, event_id: EventId) -> Sequence[Seat]: ...
+
     async def get(self, seat_id: SeatId) -> Seat | None: ...
 
     async def get_for_update(self, seat_id: SeatId) -> Seat | None:
@@ -33,6 +47,10 @@ class OrderRepository(Protocol):
 
     async def get_for_update(self, order_id: OrderId) -> Order | None:
         """Load the order and lock its row until the transaction ends."""
+        ...
+
+    async def list_by_user(self, user_id: UserId, limit: int) -> Sequence[OrderSummary]:
+        """Return the newest orders of the user first."""
         ...
 
     async def lock_expired(self, now: datetime, limit: int) -> Sequence[Order]:
@@ -81,6 +99,9 @@ class DeadLetterRepository(Protocol):
 
 class UnitOfWork(Protocol):
     """One database transaction. Leaving the block without ``commit`` rolls it back."""
+
+    @property
+    def events(self) -> EventRepository: ...
 
     @property
     def seats(self) -> SeatRepository: ...

@@ -1,6 +1,7 @@
 """These payloads are a contract with other services. Change them only on purpose."""
 
 import json
+from dataclasses import replace
 from datetime import UTC, datetime
 from uuid import UUID
 
@@ -13,7 +14,7 @@ from ticketing.adapters.message_codec import (
     encode,
     to_bytes,
 )
-from ticketing.domain.commands import RequestPayment, RequestReservation
+from ticketing.domain.commands import PaymentScenario, RequestPayment, RequestReservation
 from ticketing.domain.events import Message, OrderStatusChanged, SeatStateChanged
 from ticketing.domain.state_machine import OrderStatus, SeatStatus
 from ticketing.domain.value_objects import EventId, IdempotencyKey, OrderId, SeatId, UserId
@@ -204,3 +205,12 @@ def test_invalid_messages_are_malformed(change: dict[str, object]) -> None:
 def test_garbage_is_malformed(value: bytes | None) -> None:
     with pytest.raises(MalformedMessageError):
         decode(value)
+
+
+def test_only_demo_payments_carry_a_scenario() -> None:
+    plain = RequestPayment(occurred_at=NOW, order_id=OrderId(ORDER), user_id=UserId(USER))
+    demo = replace(plain, scenario=PaymentScenario.TIMEOUT)
+    assert "scenario" not in encode(plain).payload["data"]
+    assert encode(demo).payload["data"]["scenario"] == "TIMEOUT"
+    for message in (plain, demo):
+        assert decode(to_bytes(encode(message).payload)) == message

@@ -20,20 +20,27 @@ from ticketing.adapters.outbound.db.maintenance import purge_history
 from ticketing.adapters.outbound.db.unit_of_work import PostgresUnitOfWorkFactory
 from ticketing.adapters.outbound.outbox_relay import OutboxRelay
 from ticketing.adapters.outbound.payment.simulated import SimulatedPaymentGateway
+from ticketing.adapters.outbound.redis.admission import RedisLockService, RedisWaitingRoom
+from ticketing.adapters.outbound.redis.read_models import (
+    RedisOrderStatusStore,
+    RedisSeatMapStore,
+)
 from ticketing.application.use_cases.dead_letters import HandleDeadLetter
 from ticketing.application.use_cases.process_payment import ProcessPayment
+from ticketing.application.use_cases.project_state import ProjectOrderStatus, ProjectSeatState
 from ticketing.application.use_cases.release_expired_reservations import (
     ReleaseExpiredReservations,
 )
 from ticketing.application.use_cases.reserve_ticket import CONSUMER_GROUP, ReserveTicket
 from ticketing.domain.commands import RequestPayment, RequestReservation
+from ticketing.domain.events import OrderStatusChanged, SeatStateChanged
 from ticketing.infrastructure.config import (
     BookingSettings,
     KafkaSettings,
     OutboxSettings,
     PaymentSettings,
 )
-from ticketing.infrastructure.container import database, producer
+from ticketing.infrastructure.container import database, producer, redis_client
 
 type Worker = Callable[[asyncio.Event], Awaitable[None]]
 
@@ -59,7 +66,7 @@ async def reservation_worker(stop: asyncio.Event) -> None:
             PostgresUnitOfWorkFactory(engine), clock, BookingSettings().hold_for
         )
         handler = with_retries(
-            handle_with(RequestReservation, use_case), FailureRouter(sender, clock)
+            handle_with({RequestReservation: use_case}), FailureRouter(sender, clock)
         )
         await ConsumerWorker(
             KafkaSettings().client_config(),
@@ -79,7 +86,9 @@ async def payment_worker(stop: asyncio.Event) -> None:
     )
     async with database() as engine, producer() as sender:
         use_case = ProcessPayment(PostgresUnitOfWorkFactory(engine), gateway, clock)
-        handler = with_retries(handle_with(RequestPayment, use_case), FailureRouter(sender, clock))
+        handler = with_retries(
+            handle_with({RequestPayment: use_case}), FailureRouter(sender, clock)
+        )
         await ConsumerWorker(
             KafkaSettings().client_config(),
             "payment-worker",
@@ -108,6 +117,32 @@ async def dlq_worker(stop: asyncio.Event) -> None:
         )
         await ConsumerWorker(
             KafkaSettings().client_config(), "dlq-worker", [topics.DLQ], handler
+        ).run(stop)
+
+
+async def projector(stop: asyncio.Event) -> None:
+    """Copy orders and seats to Redis for the API.
+
+    It reads the compacted seat topic from the beginning on every start, so an empty Redis is
+    filled again.
+    """
+    clock = SystemClock()
+    async with redis_client() as redis, producer() as sender:
+        project_order = ProjectOrderStatus(
+            RedisOrderStatusStore(redis), RedisWaitingRoom(redis), RedisLockService(redis)
+        )
+        project_seat = ProjectSeatState(RedisSeatMapStore(redis))
+        handler = with_retries(
+            handle_with({OrderStatusChanged: project_order, SeatStateChanged: project_seat}),
+            FailureRouter(sender, clock),
+        )
+        await ConsumerWorker(
+            KafkaSettings().client_config(),
+            "projector",
+            [topics.ORDER_EVENTS, topics.SEAT_STATE],
+            handler,
+            batch_size=200,
+            replay_topics=[topics.SEAT_STATE],
         ).run(stop)
 
 

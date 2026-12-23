@@ -11,7 +11,11 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from ticketing.adapters.outbound.db.tables import outbox
-from ticketing.adapters.outbound.kafka.admin import TopicMismatchError, create_topics
+from ticketing.adapters.outbound.kafka.admin import (
+    TopicMismatchError,
+    call_with_retries,
+    create_topics,
+)
 from ticketing.adapters.outbound.kafka.producer import KafkaEventPublisher, KafkaProducer
 from ticketing.adapters.outbound.outbox_relay import OutboxRelay
 from ticketing.adapters.topics import TopicSpec
@@ -46,8 +50,8 @@ def test_topics_are_created_once_with_their_settings(
 
     resource = ConfigResource(ConfigResource.Type.TOPIC, spec.name)
     admin = AdminClient({**kafka_config})  # Its futures fail if it is garbage collected.
-    [future] = admin.describe_configs([resource]).values()
-    assert future.result()["cleanup.policy"].value == "compact"
+    config = call_with_retries(lambda: admin.describe_configs([resource])[resource].result())
+    assert config["cleanup.policy"].value == "compact"
 
     with pytest.raises(TopicMismatchError):
         create_topics(kafka_config, [TopicSpec(spec.name, partitions=3)], 1)

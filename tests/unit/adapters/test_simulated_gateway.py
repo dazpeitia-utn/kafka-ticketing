@@ -6,6 +6,7 @@ import pytest
 from ticketing.adapters.outbound.payment.simulated import SimulatedPaymentGateway
 from ticketing.application.errors import GatewayTimeoutError, GatewayUnavailableError
 from ticketing.application.models import ChargeApproved, ChargeDeclined
+from ticketing.domain.commands import PaymentScenario
 from ticketing.domain.value_objects import Money, PaymentId
 
 AMOUNT = Money(5_000)
@@ -34,3 +35,17 @@ async def test_every_retry_gets_the_same_answer() -> None:
         assert await gateway.charge(payment_id, AMOUNT) == first
         results.append(type(first))
     assert set(results) == {ChargeApproved, ChargeDeclined}
+
+
+async def test_a_scenario_wins_over_the_rates() -> None:
+    payment_id = PaymentId(uuid4())
+    failing = SimulatedPaymentGateway(unavailable_rate=1)
+    approved = await failing.charge(payment_id, AMOUNT, PaymentScenario.APPROVED)
+    assert approved == ChargeApproved(f"sim_{payment_id}")
+    working = SimulatedPaymentGateway()
+    declined = await working.charge(payment_id, AMOUNT, PaymentScenario.DECLINED)
+    assert declined == ChargeDeclined("card_declined")
+    with pytest.raises(GatewayTimeoutError):
+        await working.charge(payment_id, AMOUNT, PaymentScenario.TIMEOUT)
+    with pytest.raises(GatewayUnavailableError):
+        await working.charge(payment_id, AMOUNT, PaymentScenario.UNAVAILABLE)
