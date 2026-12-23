@@ -58,7 +58,10 @@ async def test_messages_with_the_same_key_stay_in_order(
 ) -> None:
     producer = KafkaProducer(kafka_config)
     await asyncio.gather(
-        *(producer.send(topic, f"k{n % 5}", str(n).encode(), {"n": str(n)}) for n in range(500))
+        *(
+            producer.send(topic, f"k{n % 5}".encode(), str(n).encode(), {"n": str(n)})
+            for n in range(500)
+        )
     )
     await producer.close()
 
@@ -80,7 +83,7 @@ async def test_an_unknown_topic_is_a_publish_error(
 ) -> None:
     producer = KafkaProducer(kafka_config, delivery_timeout_ms=1_500)
     with pytest.raises(MessagePublishError):
-        await producer.send(new_topic_name(), "k", b"v", {})
+        await producer.send(new_topic_name(), b"k", b"v", {})
     await producer.close()
 
 
@@ -89,7 +92,7 @@ async def test_an_unreachable_broker_is_a_publish_error() -> None:
         {"bootstrap.servers": "127.0.0.1:1", "log_level": "0"}, delivery_timeout_ms=1_000
     )
     with pytest.raises(MessagePublishError):
-        await producer.send("any", "k", b"v", {})
+        await producer.send("any", b"k", b"v", {})
     await producer.close()
 
 
@@ -104,7 +107,7 @@ async def test_event_publisher_sends_the_encoded_message(now: datetime) -> None:
     await KafkaEventPublisher(Recorder()).publish(command)
 
     [(topic, key, value, headers)] = sent
-    assert (topic, key) == ("ticket.payment.requested", str(command.user_id))
+    assert (topic, key) == ("ticket.payment.requested", str(command.user_id).encode())
     assert isinstance(value, bytes)
     assert json.loads(value)["message_id"] == str(command.message_id)
     assert headers == {

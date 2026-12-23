@@ -25,10 +25,14 @@ class FakeBroker:
         self.gate = asyncio.Event()
         self.gate.set()
 
-    async def send(self, topic: str, key: str, value: bytes, headers: dict[str, str]) -> None:
+    async def send(
+        self, topic: str, key: bytes | None, value: bytes | None, headers: dict[str, str]
+    ) -> None:
+        assert key is not None
+        assert value is not None
         payload = json.loads(value)
         assert headers["message_id"] == payload["message_id"]
-        message = (key, payload["data"]["version"])
+        message = (key.decode(), payload["data"]["version"])
         await self.gate.wait()
         if message in self.failures:
             raise self.failures.pop(message)

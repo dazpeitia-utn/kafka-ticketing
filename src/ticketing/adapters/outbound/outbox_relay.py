@@ -2,7 +2,6 @@
 
 import asyncio
 from collections.abc import Sequence
-from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any
 
@@ -14,6 +13,7 @@ from ticketing.adapters.message_codec import to_bytes
 from ticketing.adapters.outbound.db.tables import outbox
 from ticketing.adapters.outbound.db.unit_of_work import translate_errors
 from ticketing.adapters.outbound.kafka.producer import MessageSender, message_headers
+from ticketing.adapters.stopping import sleep_unless_stopped
 from ticketing.application.errors import MessagePublishError, TransientError
 
 # Any constant works, as long as nothing else in this database uses it.
@@ -58,12 +58,12 @@ class OutboxRelay:
                 log.warning("outbox_batch_failed", error=str(error))
                 result = BatchResult(failed=1)
             if result.failed:
-                await _sleep(stop, backoff)
+                await sleep_unless_stopped(stop, backoff)
                 backoff = min(backoff * 2, _MAX_BACKOFF_SECONDS)
                 continue
             backoff = self._poll_interval
             if result.published < self._batch_size:
-                await _sleep(stop, self._poll_interval)
+                await sleep_unless_stopped(stop, self._poll_interval)
 
     async def publish_batch(self) -> BatchResult:
         """Publish the oldest pending messages. Do nothing if another relay is at work."""
@@ -103,7 +103,7 @@ class OutboxRelay:
             *(
                 self._sender.send(
                     row.topic,
-                    row.partition_key,
+                    row.partition_key.encode(),
                     to_bytes(row.payload),
                     {**row.headers, **message_headers(str(row.message_id), row.message_type)},
                 )
@@ -127,9 +127,3 @@ class OutboxRelay:
                 # last one Kafka receives is always the newest.
                 published.append(row.id)
         return published
-
-
-async def _sleep(stop: asyncio.Event, seconds: float) -> None:
-    """Sleep, but wake up as soon as ``stop`` is set."""
-    with suppress(TimeoutError):
-        await asyncio.wait_for(stop.wait(), seconds)

@@ -1,6 +1,7 @@
 """Settings read from environment variables or a local ``.env`` file."""
 
-from typing import Literal, Self
+from datetime import timedelta
+from typing import Annotated, Literal, Self
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -65,3 +66,27 @@ class OutboxSettings(BaseSettings):
 
     batch_size: int = Field(default=500, ge=1)
     poll_interval_seconds: float = Field(default=0.2, gt=0)
+
+
+class BookingSettings(BaseSettings):
+    model_config = SettingsConfigDict(env_prefix="BOOKING_", env_file=".env", extra="ignore")
+
+    hold_seconds: int = Field(default=120, ge=1)
+
+    @property
+    def hold_for(self) -> timedelta:
+        return timedelta(seconds=self.hold_seconds)
+
+
+Rate = Annotated[float, Field(ge=0, le=1)]
+
+
+class PaymentSettings(BaseSettings):
+    """Behavior of the simulated gateway. Rates go from 0 (never) to 1 (always)."""
+
+    model_config = SettingsConfigDict(env_prefix="PAYMENT_", env_file=".env", extra="ignore")
+
+    latency_ms: int = Field(default=200, ge=0)
+    decline_rate: Rate = 0
+    unavailable_rate: Rate = 0
+    timeout_rate: Rate = 0
