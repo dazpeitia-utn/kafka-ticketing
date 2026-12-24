@@ -26,18 +26,29 @@ from ticketing.adapters.outbound.db.tables import (
     payments,
     processed_events,
     seats,
+    users,
 )
 from ticketing.application.errors import (
     ActiveOrderExistsError,
     ConcurrentUpdateError,
+    EmailTakenError,
     GatewayReferenceUsedError,
     OrderAlreadyExistsError,
 )
 from ticketing.application.models import DeadLetter, DeadLetterStatus, OrderSummary, OrderView
-from ticketing.domain.entities import Order, Payment, RejectionReason, Seat, TicketedEvent
+from ticketing.domain.entities import (
+    Order,
+    Payment,
+    RejectionReason,
+    Seat,
+    TicketedEvent,
+    User,
+    UserRole,
+)
 from ticketing.domain.events import Message
 from ticketing.domain.state_machine import OrderStatus, PaymentStatus, SeatStatus
 from ticketing.domain.value_objects import (
+    Email,
     EventId,
     IdempotencyKey,
     Money,
@@ -349,6 +360,55 @@ class PostgresOutbox:
                 message_type=encoded.type,
                 payload=encoded.payload,
             )
+        )
+
+
+class PostgresUserRepository:
+    def __init__(self, connection: AsyncConnection) -> None:
+        self._connection = connection
+
+    async def get(self, user_id: UserId) -> User | None:
+        return await self._find(users.c.id == user_id)
+
+    async def get_by_email(self, email: Email) -> User | None:
+        return await self._find(users.c.email == email.value)
+
+    async def add(self, user: User) -> None:
+        added = await self._connection.execute(
+            insert(users)
+            .values(
+                id=user.id,
+                email=user.email.value,
+                password_hash=user.password_hash,
+                role=user.role,
+                version=user.version,
+            )
+            .on_conflict_do_nothing(constraint="uq_users_email")
+            .returning(users.c.id)
+        )
+        if added.one_or_none() is None:
+            raise EmailTakenError("this email already has an account")
+
+    async def save(self, user: User) -> None:
+        saved = await self._connection.execute(
+            update(users)
+            .where(users.c.id == user.id, users.c.version == user.version - 1)
+            .values(password_hash=user.password_hash, role=user.role, version=user.version)
+            .returning(users.c.id)
+        )
+        if saved.one_or_none() is None:
+            raise ConcurrentUpdateError(f"user {user.id} changed after it was loaded")
+
+    async def _find(self, condition: ColumnElement[bool]) -> User | None:
+        row = (await self._connection.execute(select(users).where(condition))).one_or_none()
+        if row is None:
+            return None
+        return User(
+            id=UserId(row.id),
+            email=Email(row.email),
+            password_hash=row.password_hash,
+            role=UserRole(row.role),
+            version=row.version,
         )
 
 

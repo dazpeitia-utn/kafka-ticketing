@@ -13,6 +13,7 @@ architecture.
 | Domain, use cases and PostgreSQL persistence | Done |
 | Outbox relay, workers, retries and dead letter queue | Done |
 | REST API, live order status (SSE), Redis and metrics | Done |
+| Accounts, sessions and roles | Done |
 | Stress test, continuous integration and deployment guide | Done |
 | Public deployment | Planned |
 
@@ -70,12 +71,14 @@ docker compose exec api ticketing create-event "Summer Festival"
 
 To buy a seat in Swagger:
 
-1. `GET /v1/events` and `GET /v1/events/{event_id}/seats` give you an event and a free seat.
-2. `POST /v1/bookings` books it. Use any UUID as `X-User-Id` and any text as `Idempotency-Key`.
-3. `POST /v1/orders/{order_id}/payment` pays for it. You have 2 minutes.
-4. `GET /v1/orders/{order_id}` shows the order as `CONFIRMED`.
+1. `POST /v1/auth/guest` gives you an `access_token`. Click **Authorize** and paste it.
+2. `GET /v1/events` and `GET /v1/events/{event_id}/seats` give you an event and a free seat.
+3. `POST /v1/bookings` books it. Use any text as `Idempotency-Key`.
+4. `POST /v1/orders/{order_id}/payment` pays for it. You have 2 minutes.
+5. `GET /v1/orders/{order_id}` shows the order as `CONFIRMED`.
 
-The admin endpoints need the key `local-admin-key`.
+For the admin endpoints, get the token from `POST /v1/auth/login` instead, with the account that Docker
+Compose creates: `operator@example.com` and `local-operator`.
 
 To stop everything, run `docker compose down`. Add `--volumes` to delete the data too.
 
@@ -103,6 +106,7 @@ uv run ticketing payment-worker
 | `alembic upgrade head` | Applies the database migrations |
 | `ticketing create-topics` | Creates the missing Kafka topics |
 | `ticketing create-event NAME` | Puts an event on sale. `--help` lists its options |
+| `ticketing save-user EMAIL --role ROLE` | Creates an account, or replaces its role and password |
 | `ticketing api` | Runs the HTTP API |
 | `ticketing all-workers` | Runs every worker below in one process |
 | `ticketing outbox-relay` | Publishes outbox messages to Kafka |
@@ -199,7 +203,9 @@ Settings come from environment variables, or from a `.env` file. See [.env.examp
 | `OUTBOX_BATCH_SIZE` | `500` | Messages the relay publishes at a time |
 | `OUTBOX_POLL_INTERVAL_SECONDS` | `0.2` | Wait between checks of an empty outbox |
 | `REDIS_URL` | required | Redis URL |
-| `API_ADMIN_KEY` | required | Key for the admin endpoints, 8 characters or more |
+| `API_TOKEN_SECRET` | none | Signs the sessions, 32 characters or more. Without it, they end when the API restarts |
+| `API_TOKEN_MINUTES` | `60` | How long a session lasts |
+| `API_AUTH_RATE_LIMIT` | `30` | Requests to sign up, log in or enter as a guest that one address can send per minute |
 | `API_HOST` | `127.0.0.1` | Address where the API listens |
 | `API_PORT` | `8000` | Port of the API. `PORT` works too |
 | `API_DEMO_MODE` | `false` | Lets buyers choose the result of a payment. Never use it with a real gateway |
@@ -215,7 +221,8 @@ Settings come from environment variables, or from a `.env` file. See [.env.examp
 
 Docker Compose sets its own database, Redis and Kafka addresses. From `.env` it only reads the
 `API_`, `BOOKING_` and `PAYMENT_` variables, except `API_HOST`, and the local ports:
-`POSTGRES_PORT`, `REDIS_PORT`, `KAFKA_PORT`, `KAFKA_UI_PORT` and `PROMETHEUS_PORT`.
+`POSTGRES_PORT`, `REDIS_PORT`, `KAFKA_PORT`, `KAFKA_UI_PORT` and `PROMETHEUS_PORT`. It also reads
+`OPERATOR_PASSWORD`, for the account `operator@example.com`.
 
 ## Deployment
 
@@ -228,6 +235,6 @@ cloud yet.
 
 - [Architecture](docs/architecture.md): components, Kafka topics, database and delivery guarantees
 - [Sequence diagrams](docs/sequences.md): the main flows, step by step
-- [API](docs/api.md): endpoints, live status, errors and the standard for new endpoints
+- [API](docs/api.md): endpoints, sessions and roles, live status, errors and the standard for new endpoints
 - [Deployment](docs/deployment.md): how to run it on managed services
 - [Changelog](CHANGELOG.md)

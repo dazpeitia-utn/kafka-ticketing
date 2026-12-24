@@ -1,7 +1,7 @@
 import pytest
 from pydantic import SecretStr, ValidationError
 
-from ticketing.infrastructure.config import DatabaseSettings, KafkaSettings
+from ticketing.infrastructure.config import ApiSettings, DatabaseSettings, KafkaSettings
 
 
 @pytest.mark.parametrize("scheme", ["postgres", "postgresql", "postgresql+psycopg"])
@@ -47,3 +47,10 @@ def test_managed_kafka_uses_sasl() -> None:
 def test_sasl_without_credentials_is_rejected() -> None:
     with pytest.raises(ValidationError):
         KafkaSettings(bootstrap_servers="cloud:9092", security_protocol="SASL_SSL")
+
+
+def test_a_weak_token_secret_is_rejected() -> None:
+    assert ApiSettings(token_secret=SecretStr("")).token_secret is None
+    assert ApiSettings(token_secret=SecretStr("x" * 32)).token_secret is not None
+    with pytest.raises(ValidationError):
+        ApiSettings(token_secret=SecretStr("too short"))

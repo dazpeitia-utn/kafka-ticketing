@@ -3,7 +3,7 @@ from datetime import datetime, timedelta
 from redis.asyncio import Redis
 
 from ticketing.adapters.outbound.redis.client import translate_errors
-from ticketing.domain.value_objects import EventId, OrderId, SeatId, UserId
+from ticketing.domain.value_objects import EventId, OrderId, SeatId
 
 _ACQUIRE_LOCK = """
 if redis.call('SET', KEYS[1], ARGV[1], 'NX', 'PX', ARGV[2]) then return 1 end
@@ -49,7 +49,7 @@ class RedisLockService:
 
 
 class RedisRateLimiter:
-    """Allows ``limit`` requests per user in each window of time."""
+    """Allows ``limit`` requests per key in each window of time."""
 
     def __init__(self, redis: Redis, limit: int, window_seconds: int, namespace: str = "") -> None:
         self._redis = redis
@@ -57,12 +57,12 @@ class RedisRateLimiter:
         self._window_seconds = window_seconds
         self._namespace = namespace
 
-    async def acquire(self, user_id: UserId) -> int | None:
+    async def acquire(self, key: str) -> int | None:
         with translate_errors():
             wait = await self._redis.eval(
                 _COUNT_REQUEST,
                 1,
-                f"{self._namespace}rate:{user_id}",
+                f"{self._namespace}rate:{key}",
                 self._limit,
                 self._window_seconds,
             )

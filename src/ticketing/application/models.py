@@ -6,9 +6,37 @@ from enum import StrEnum
 from typing import Self
 from uuid import UUID
 
-from ticketing.domain.entities import Order, Seat
+from ticketing.domain.entities import Order, Seat, UserRole
 from ticketing.domain.state_machine import OrderStatus, SeatStatus
-from ticketing.domain.value_objects import EventId, OrderId, SeatId, UserId
+from ticketing.domain.value_objects import Email, EventId, OrderId, SeatId, UserId
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Identity:
+    """The user behind a request, as their token describes them."""
+
+    user_id: UserId
+    role: UserRole
+    # Version of the account when the token was issued. Guests have no account and use 0.
+    version: int
+
+    @property
+    def is_guest(self) -> bool:
+        return self.version == 0
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Account:
+    user_id: UserId
+    email: Email | None
+    role: UserRole
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Session:
+    token: str
+    expires_at: datetime
+    account: Account
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

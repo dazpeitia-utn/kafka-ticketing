@@ -135,6 +135,19 @@ payments = Table(
     CheckConstraint(_status_in(PaymentStatus), name="ck_payments_status"),
 )
 
+users = Table(
+    "users",
+    metadata,
+    Column("id", Uuid, primary_key=True),
+    Column("email", Text, nullable=False),
+    Column("password_hash", Text, nullable=False),
+    Column("role", Text, nullable=False),
+    Column("version", BigInteger, nullable=False, server_default=text("1")),
+    _timestamp("created_at"),
+    UniqueConstraint("email", name="uq_users_email"),
+    CheckConstraint("role IN ('BUYER', 'OPERATOR', 'ORGANIZER')", name="ck_users_role"),
+)
+
 outbox = Table(
     "outbox",
     metadata,

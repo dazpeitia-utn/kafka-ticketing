@@ -13,6 +13,10 @@ open:
 
 | Endpoint | What it does |
 | --- | --- |
+| `POST /v1/auth/signup` | Creates a buyer account and logs in |
+| `POST /v1/auth/login` | Returns a token |
+| `POST /v1/auth/guest` | Returns the token of a new guest, in demo mode |
+| `GET /v1/auth/me` | Returns the account of the token |
 | `GET /v1/events` | Lists the events on sale |
 | `GET /v1/events/{event_id}` | Returns one event |
 | `GET /v1/events/{event_id}/seats` | Returns the seat map |
@@ -32,13 +36,46 @@ open:
 | `GET /ready` | Tells whether PostgreSQL, Redis and Kafka answer |
 | `GET /metrics` | Returns the metrics for Prometheus |
 
+## Sessions and roles
+
+Events and seats are public. Everything else about a purchase needs a token:
+
+```js
+const response = await fetch(`${api}/v1/auth/login`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ email, password }),
+});
+const { access_token, expires_at, user } = await response.json();
+```
+
+Send it in every request, as `Authorization: Bearer <access_token>`. It lasts one hour by default. After
+that the answer is `401 unauthorized`, and the user logs in again. To log out, forget the token.
+
+| Role | Can do |
+| --- | --- |
+| `BUYER` | Book, pay and see their own orders |
+| `ORGANIZER` | The same, and create events |
+| `OPERATOR` | The same, and handle failed messages and payments in review |
+
+- **Signing up always creates a buyer.** The other roles come from the command line:
+  `ticketing save-user EMAIL --role OPERATOR`. It also replaces the password, because whoever signed up
+  with that email may not own it.
+- **Guests** exist so that visitors of a demo can buy without an account. They need `API_DEMO_MODE`, and
+  lose access to their orders when the token expires.
+- **Changing a role or password** ends the access to `/v1/admin` at once. For bookings and orders, a
+  token already issued works until it expires.
+- **Limits:** ten attempts to log in per account and address every 15 minutes, besides
+  `API_AUTH_RATE_LIMIT`.
+
+There is no email verification, password recovery or way to renew a token yet.
+
 ## Headers
 
 | Header | Used in | Meaning |
 | --- | --- | --- |
-| `X-User-Id` | Bookings and orders | UUID of the user. **It is not authentication**: the demo trusts it |
+| `Authorization` | Bookings, orders, `/v1/auth/me` and `/v1/admin` | `Bearer` and the token |
 | `Idempotency-Key` | `POST /v1/bookings` | Text chosen by the client for each purchase |
-| `X-Admin-Key` | `/v1/admin` | Value of `API_ADMIN_KEY` |
 
 Send the same `Idempotency-Key` again after a timeout or a lost connection. The answer is the same
 order, and nobody books or pays twice. Redis remembers the key for a day. After that, or if Redis
@@ -60,11 +97,11 @@ event: order
 data: {"order_id": "e3a1b7c4-92d5-5f60-a8e2-4c6b1d9f7053", "status": "PENDING_PAYMENT", ...}
 ```
 
-The browser `EventSource` cannot send `X-User-Id`, so read the stream with `fetch`:
+The browser `EventSource` cannot send the token, so read the stream with `fetch`:
 
 ```js
 const response = await fetch(`${api}/v1/orders/${orderId}/stream`, {
-  headers: { "X-User-Id": userId },
+  headers: { Authorization: `Bearer ${accessToken}` },
 });
 const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
 let buffer = "";
@@ -130,8 +167,11 @@ Every error has the same body. Programs should use `code`, because `message` can
 
 | Status | `code` | What to do |
 | --- | --- | --- |
-| 401 | `unauthorized` | Check `X-Admin-Key` |
-| 403 | `demo_mode_disabled` | Pay without `scenario` |
+| 401 | `unauthorized` | Log in again. The token is missing, wrong or expired |
+| 401 | `invalid_credentials` | Check the email and password |
+| 403 | `forbidden` | Use an account with another role |
+| 403 | `demo_mode_disabled` | Pay without `scenario`, or log in instead of entering as a guest |
+| 409 | `email_taken` | Log in, or use another email |
 | 404 | `event_not_found`, `seat_not_found`, `order_not_found`, `dead_letter_not_found` | Check the id. Orders of other users are not found either |
 | 409 | `seat_unavailable` | Choose another seat |
 | 409 | `idempotency_key_reused` | Use a new key for a different seat |
@@ -148,8 +188,10 @@ Every error has the same body. Programs should use `code`, because `message` can
 - `tags` and a short `summary`
 - A docstring that says what it does and when to use it
 - A `response_model` and an explicit success status code
+- A user from `CurrentUser`, `Organizer` or `Operator`, unless the endpoint is public
 - Every error it can return, through `error_responses(...)`
 - `Field(description=..., examples=[...])` on every request and response field
 
-`tests/unit/api/test_openapi.py` checks this list on every endpoint and field. New errors of the core
+`tests/unit/api/test_openapi.py` checks this list on every endpoint and field, and fails if a new endpoint is
+public by mistake. New errors of the core
 are mapped to a status in `src/ticketing/adapters/inbound/api/errors.py`.

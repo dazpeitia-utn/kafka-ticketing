@@ -14,8 +14,8 @@ from uuid import UUID
 
 from ticketing.application.models import DeadLetter, DeadLetterStatus, OrderSummary
 from ticketing.application.ports.messaging import Outbox
-from ticketing.domain.entities import Order, Payment, Seat, TicketedEvent
-from ticketing.domain.value_objects import EventId, OrderId, SeatId, UserId
+from ticketing.domain.entities import Order, Payment, Seat, TicketedEvent, User
+from ticketing.domain.value_objects import Email, EventId, OrderId, SeatId, UserId
 
 
 class EventRepository(Protocol):
@@ -83,6 +83,18 @@ class PaymentRepository(Protocol):
         ...
 
 
+class UserRepository(Protocol):
+    async def get(self, user_id: UserId) -> User | None: ...
+
+    async def get_by_email(self, email: Email) -> User | None: ...
+
+    async def add(self, user: User) -> None:
+        """Raise ``EmailTakenError`` if another account uses the email."""
+        ...
+
+    async def save(self, user: User) -> None: ...
+
+
 class Inbox(Protocol):
     async def register(self, consumer_group: str, message_id: UUID) -> bool:
         """Record the message. Return ``False`` if this group already processed it."""
@@ -117,6 +129,9 @@ class UnitOfWork(Protocol):
 
     @property
     def payments(self) -> PaymentRepository: ...
+
+    @property
+    def users(self) -> UserRepository: ...
 
     @property
     def inbox(self) -> Inbox: ...

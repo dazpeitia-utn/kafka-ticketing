@@ -4,19 +4,26 @@ from datetime import UTC, datetime
 from typing import Annotated, Literal, Self
 from uuid import UUID
 
-from pydantic import AfterValidator, AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, AwareDatetime, BaseModel, ConfigDict, Field, SecretStr
 
 from ticketing.application.models import (
+    Account,
     DeadLetter,
     DeadLetterStatus,
     OrderSummary,
     OrderView,
     SeatView,
+    Session,
 )
 from ticketing.domain.commands import PaymentScenario
-from ticketing.domain.entities import TicketedEvent
+from ticketing.domain.entities import TicketedEvent, UserRole
 from ticketing.domain.state_machine import OrderStatus, SeatStatus
-from ticketing.domain.value_objects import derive_payment_id
+from ticketing.domain.value_objects import (
+    MAX_PASSWORD_LENGTH,
+    MIN_PASSWORD_LENGTH,
+    Email,
+    derive_payment_id,
+)
 
 _EVENT_ID = "0d7f4c1e-8a53-4b36-9f0e-2f1c7d5b8a10"
 _SEAT_ID = "5b1e2c9a-3f47-4d18-8c6b-7a9d0e4f2b31"
@@ -30,6 +37,79 @@ _TIME = "2026-06-01T21:00:00Z"
 UtcDatetime = Annotated[datetime, AfterValidator(lambda moment: moment.astimezone(UTC))]
 EventIdField = Annotated[UUID, Field(description="Event", examples=[_EVENT_ID])]
 SeatIdField = Annotated[UUID, Field(description="Seat", examples=[_SEAT_ID])]
+
+
+EmailField = Annotated[
+    str,
+    Field(
+        max_length=Email.MAX_LENGTH,
+        description="Email of the account. Upper and lower case are the same",
+        examples=["ana@example.com"],
+    ),
+]
+
+
+class SignUpRequest(BaseModel):
+    email: EmailField
+    password: SecretStr = Field(
+        min_length=MIN_PASSWORD_LENGTH,
+        max_length=MAX_PASSWORD_LENGTH,
+        description="A long phrase is better than a short password with symbols",
+        examples=["four words are better"],
+    )
+
+
+class LogInRequest(BaseModel):
+    email: EmailField
+    password: SecretStr = Field(
+        max_length=MAX_PASSWORD_LENGTH,
+        description="Password of the account",
+        examples=["four words are better"],
+    )
+
+
+class AccountResponse(BaseModel):
+    user_id: UUID = Field(description="User", examples=[_USER_ID])
+    email: str | None = Field(
+        description="Email of the account, or `null` for a guest", examples=["ana@example.com"]
+    )
+    role: UserRole = Field(
+        description=(
+            "`BUYER`: books and pays. `ORGANIZER`: also creates events. "
+            "`OPERATOR`: also handles failed messages and payments in review"
+        ),
+        examples=["BUYER"],
+    )
+
+    @classmethod
+    def of(cls, account: Account) -> Self:
+        email = None if account.email is None else account.email.value
+        return cls(user_id=account.user_id, email=email, role=account.role)
+
+
+class SessionResponse(BaseModel):
+    access_token: str = Field(
+        description="Send it as `Authorization: Bearer <token>`. Do not depend on its content",
+        examples=["eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIuLi4ifQ.c2lnbmF0dXJl"],
+    )
+    token_type: Literal["bearer"] = Field(
+        default="bearer", description="Always `bearer`", examples=["bearer"]
+    )
+    expires_at: UtcDatetime = Field(
+        description="When the token stops working. Log in again then", examples=[_TIME]
+    )
+    user: AccountResponse = Field(
+        description="Account of the token",
+        examples=[{"user_id": _USER_ID, "email": "ana@example.com", "role": "BUYER"}],
+    )
+
+    @classmethod
+    def of(cls, session: Session) -> Self:
+        return cls(
+            access_token=session.token,
+            expires_at=session.expires_at,
+            user=AccountResponse.of(session.account),
+        )
 
 
 class EventResponse(BaseModel):

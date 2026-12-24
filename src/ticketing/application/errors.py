@@ -62,6 +62,22 @@ class GatewayReferenceUsedError(ApplicationError):
     """Another payment already has this gateway reference."""
 
 
+class EmailTakenError(ApplicationError):
+    """Another account already uses this email."""
+
+
+class InvalidCredentialsError(ApplicationError):
+    """The email or the password is wrong."""
+
+
+class InvalidTokenError(ApplicationError):
+    """The request has no valid session."""
+
+
+class ForbiddenError(ApplicationError):
+    """The role of the user does not allow this."""
+
+
 class DemoModeDisabledError(ApplicationError):
     """The request uses a feature that only exists in demos."""
 

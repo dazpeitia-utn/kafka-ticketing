@@ -52,6 +52,17 @@ services:
       postgres:
         condition: service_healthy
 
+  create-operator:
+    <<: *app
+    command: ["ticketing", "save-user", "operator@example.com", "--role", "OPERATOR"]
+    environment:
+      DATABASE_URL: postgresql://ticketing:ticketing@postgres:5432/ticketing
+      # Only for local use. Set your own before anyone else can reach the API.
+      USER_PASSWORD: ${OPERATOR_PASSWORD:-local-operator}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
   redis:
     image: redis:7.4.12-alpine
     # Redis only holds data that can be rebuilt, so it does not write to disk.
@@ -148,8 +159,11 @@ services:
       REDIS_URL: redis://redis:6379/0
       API_HOST: 0.0.0.0
       API_PORT: 8000
-      # Only for local use. Set your own key anywhere else.
-      API_ADMIN_KEY: ${API_ADMIN_KEY:-local-admin-key}
+      # Empty means a new random one in each start, which ends the open sessions.
+      API_TOKEN_SECRET: ${API_TOKEN_SECRET:-}
+      API_TOKEN_MINUTES: ${API_TOKEN_MINUTES:-60}
+      # High, because every local user shares one address, like the buyers of the stress test.
+      API_AUTH_RATE_LIMIT: ${API_AUTH_RATE_LIMIT:-1000}
       # Lets buyers choose the result of a payment
       API_DEMO_MODE: ${API_DEMO_MODE:-true}
       API_CORS_ORIGINS: ${API_CORS_ORIGINS:-http://localhost:3000,http://localhost:5173}
@@ -159,7 +173,7 @@ services:
       - "127.0.0.1:${API_PORT:-8000}:8000"
     restart: unless-stopped
     depends_on:
-      migrate:
+      create-operator:
         condition: service_completed_successfully
       create-topics:
         condition: service_completed_successfully

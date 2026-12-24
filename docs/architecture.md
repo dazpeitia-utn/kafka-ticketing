@@ -104,7 +104,7 @@ flowchart TB
 
     subgraph adapters["adapters"]
         inbound["Inbound: Kafka consumers, periodic tasks, API"]
-        outbound["Outbound: PostgreSQL, Kafka, payment gateway, Redis"]
+        outbound["Outbound: PostgreSQL, Kafka, payment gateway, Redis, passwords and tokens"]
     end
 
     subgraph application["application"]
@@ -250,6 +250,9 @@ erDiagram
     }
 ```
 
+`users` holds the accounts, with their role and the hash of their password. `orders.user_id` has no
+foreign key to it, because guests of the demo are not stored.
+
 Three more tables support messaging:
 
 - `outbox`: messages waiting to be published
@@ -281,6 +284,21 @@ Messages are delivered at least once, and duplicates have no effect.
 If the PostgreSQL connection of a relay drops while it is publishing, another relay can take over
 and an old message may arrive late. Messages carry a `version` so consumers can ignore it.
 
+## Security
+
+The [API guide](api.md#sessions-and-roles) lists the roles and what each one can do.
+
+| Decision | Reason |
+| --- | --- |
+| Tokens are signed and not stored | Buying needs no extra query, even in a traffic spike |
+| Admin endpoints also check the stored account | Taking a role away works at once |
+| The user always comes from the token | Nobody can act as another user by changing a header |
+| Passwords use Argon2id, two at a time | They resist theft, and a burst of logins cannot exhaust the memory |
+| A wrong email takes as long as a wrong password | The login does not reveal who has an account |
+| The token travels in a header, not in a cookie | Other web pages cannot send requests on behalf of the user |
+
+Signing up does reveal whether an email has an account. Avoiding it needs email verification.
+
 ## Redis
 
 Redis makes the API fast, and it never decides who gets a seat. PostgreSQL does.
@@ -291,7 +309,7 @@ Redis makes the API fast, and it never decides who gets a seat. PostgreSQL does.
 | Seat map | Shows the seats of an event | Read from PostgreSQL. Restart the projector to fill it again |
 | Queue | Tells users how many are in front of them | The position is not shown |
 | Seat lock | Lets one request per seat enter the queue, for up to 10 seconds | More requests reach the worker, which rejects them |
-| Booking count | Limits the bookings of each user | The count starts again |
+| Request counts | Limit the bookings of each user, and the attempts to log in | The counts start again |
 
 Order and seat updates carry a version, and Redis ignores the ones older than what it has.
 

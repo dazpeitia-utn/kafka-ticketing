@@ -1,9 +1,12 @@
 """Builds the adapters each process needs and closes them at the end."""
 
+import secrets
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from datetime import timedelta
 
+import structlog
 from redis.asyncio import Redis
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -27,6 +30,16 @@ from ticketing.adapters.outbound.redis.client import translate_errors as transla
 from ticketing.adapters.outbound.redis.read_models import (
     RedisOrderStatusStore,
     RedisSeatMapStore,
+)
+from ticketing.adapters.outbound.security.passwords import Argon2PasswordHasher
+from ticketing.adapters.outbound.security.tokens import JwtTokenIssuer
+from ticketing.application.use_cases.accounts import (
+    GetAccount,
+    LogIn,
+    RequireRole,
+    Sessions,
+    SignUp,
+    StartGuestSession,
 )
 from ticketing.application.use_cases.create_event import CreateEvent
 from ticketing.application.use_cases.dead_letters import (
@@ -55,6 +68,8 @@ from ticketing.infrastructure.config import (
     KafkaSettings,
     RedisSettings,
 )
+
+log = structlog.get_logger(__name__)
 
 
 @asynccontextmanager
@@ -112,6 +127,13 @@ async def api_services() -> AsyncIterator[ApiServices]:
         seat_map = RedisSeatMapStore(redis)
         waiting_room = RedisWaitingRoom(redis)
 
+        passwords = Argon2PasswordHasher()
+        sessions = Sessions(
+            JwtTokenIssuer(_token_secret(settings)),
+            clock,
+            timedelta(minutes=settings.token_minutes),
+        )
+
         async def check_postgres() -> None:
             with translate_errors():
                 async with engine.connect() as connection:
@@ -122,6 +144,15 @@ async def api_services() -> AsyncIterator[ApiServices]:
                 await redis.ping()
 
         yield ApiServices(
+            sessions=sessions,
+            sign_up=SignUp(new_uow, passwords, sessions),
+            log_in=LogIn(
+                new_uow, passwords, sessions, RedisRateLimiter(redis, limit=10, window_seconds=900)
+            ),
+            start_guest_session=StartGuestSession(sessions, settings.demo_mode),
+            get_account=GetAccount(new_uow),
+            require_role=RequireRole(new_uow),
+            address_limiter=RedisRateLimiter(redis, settings.auth_rate_limit, window_seconds=60),
             submit_booking=SubmitBooking(
                 KafkaEventPublisher(sender),
                 statuses,
@@ -152,3 +183,10 @@ async def api_services() -> AsyncIterator[ApiServices]:
                 "kafka": sender.check,
             },
         )
+
+
+def _token_secret(settings: ApiSettings) -> str:
+    if settings.token_secret is not None:
+        return settings.token_secret.get_secret_value()
+    log.warning("temporary_token_secret", hint="set API_TOKEN_SECRET to keep sessions on restart")
+    return secrets.token_hex(32)

@@ -58,7 +58,7 @@ class SubmitBooking:
     async def __call__(
         self, user_id: UserId, event_id: EventId, seat_id: SeatId, key: IdempotencyKey
     ) -> OrderView:
-        retry_after = await self._rate_limiter.acquire(user_id)
+        retry_after = await self._rate_limiter.acquire(str(user_id))
         if retry_after is not None:
             raise RateLimitedError(retry_after)
 
