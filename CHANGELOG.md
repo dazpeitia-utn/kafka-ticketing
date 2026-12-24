@@ -7,6 +7,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-24
+
 ### Added
 
 - Domain model for seats, orders and payments, with explicit state machines.
@@ -58,4 +60,5 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The API keeps idle connections open for 75 seconds. Clients could reuse one while it was closing.
 - `ticketing create-topics` tries again when the first connection to the cluster is replaced.
 
-[Unreleased]: https://github.com/dazpeitia-utn/kafka-ticketing/commits/main
+[Unreleased]: https://github.com/dazpeitia-utn/kafka-ticketing/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/dazpeitia-utn/kafka-ticketing/releases/tag/v0.1.0
