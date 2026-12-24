@@ -50,6 +50,9 @@ and tell me.
 | `POST /v1/orders/{order_id}/payment` | `X-User-Id`, optional body `{scenario}` | `202` order |
 | `POST /v1/admin/events` | `X-Admin-Key`, body `{name, starts_at, rows, seats_per_row, price_cents}` | `201` event |
 | `GET /v1/admin/dead-letters?status=&limit=` | `X-Admin-Key` | `200` array of failed messages |
+| `GET /v1/admin/payment-reviews?limit=` | `X-Admin-Key` | `200` array of payments in review |
+| `POST /v1/admin/payment-reviews/{order_id}/confirm` | `X-Admin-Key`, body `{gateway_ref}` | `200` order, now `CONFIRMED` |
+| `POST /v1/admin/payment-reviews/{order_id}/cancel` | `X-Admin-Key`, no body | `200` order, now `PAYMENT_FAILED` |
 | `POST /v1/admin/dead-letters/{dead_letter_id}/replay` | `X-Admin-Key` | `204` |
 | `POST /v1/admin/dead-letters/{dead_letter_id}/discard` | `X-Admin-Key` | `204` |
 | `GET /health` | nothing | `200 {status}` |
@@ -71,6 +74,12 @@ and tell me.
 - **Failed message:** `{id, status, created_at, message_id, topic, partition, offset, retry_count,
   error_type, error_message, payload}`. Its status is `PENDING`, `REPLAYED` or `DISCARDED`. `payload`
   is text and may not be valid JSON.
+- **Payment in review:** `{order, user_id, payment_id, amount_cents, event_name, seat_label}`. An order
+  in `PAYMENT_REVIEW` never ends by itself, and discarding its failed message does not release the
+  seat. The operator has three options: replay the message, which moves the order back to
+  `PAYMENT_PROCESSING`; confirm the order, if the charge exists in the gateway; or cancel it, if there
+  was no charge or it was refunded. The last two cannot be undone, so ask for confirmation. They answer
+  `409 invalid_state` if the order is not in review.
 - Prices are integers in cents. The backend has no currency, so make it a setting of the app.
 
 ### Order statuses
@@ -101,7 +110,7 @@ Every error has the body `{code, message, details: [{field, message}]}`. Decide 
 | 401 | `unauthorized` |
 | 403 | `demo_mode_disabled`. Hide the payment scenarios |
 | 404 | `event_not_found`, `seat_not_found`, `order_not_found`, `dead_letter_not_found` |
-| 409 | `seat_unavailable`, `idempotency_key_reused`, `invalid_state`, `reservation_expired`, `dead_letter_already_handled` |
+| 409 | `seat_unavailable`, `idempotency_key_reused`, `invalid_state`, `gateway_ref_used`, `reservation_expired`, `dead_letter_already_handled` |
 | 422 | `invalid_request`, with the invalid fields in `details` |
 | 429 | `rate_limited`, with the seconds to wait in the `Retry-After` header |
 | 503 | `service_unavailable`. Repeat the request with the same idempotency key |
@@ -163,6 +172,7 @@ A demo role switcher offers three experiences, with route guards:
 **Operator**
 - Health of PostgreSQL, Redis and Kafka.
 - Failed messages: filter by status, see topic, partition, offset, retries, error and payload.
+- Payments in review, with the actions to confirm or cancel each order.
 - Replay and discard, with a confirmation that explains the effect.
 
 **Concurrency Lab**, enabled with an environment variable. It uses the real API:

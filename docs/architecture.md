@@ -144,8 +144,9 @@ stateDiagram-v2
     PAYMENT_PROCESSING --> CONFIRMED: approved
     PAYMENT_PROCESSING --> PAYMENT_FAILED: declined
     PAYMENT_PROCESSING --> PAYMENT_REVIEW: retries exhausted
-    PAYMENT_REVIEW --> CONFIRMED: replay approved
-    PAYMENT_REVIEW --> PAYMENT_FAILED: replay declined
+    PAYMENT_REVIEW --> PAYMENT_PROCESSING: operator replays the payment
+    PAYMENT_REVIEW --> CONFIRMED: operator confirms the charge
+    PAYMENT_REVIEW --> PAYMENT_FAILED: operator cancels the order
     CONFIRMED --> [*]
     REJECTED --> [*]
     EXPIRED --> [*]
@@ -155,7 +156,11 @@ stateDiagram-v2
 - `QUEUED` never reaches the database. The API keeps it in Redis for a day.
 - An order cannot expire once its payment is requested. The queue may be slow, and the user paid in
   time.
-- `PAYMENT_REVIEW` keeps the seat held, because the user may have been charged.
+- `PAYMENT_REVIEW` keeps the seat held, because the user may have been charged. It never ends by
+  itself, and discarding the failed message does not end it either: an operator replays the payment or
+  resolves the order.
+- An order is not in review while a replay is charging it, so nobody can release its seat in the middle
+  of a charge.
 
 Seats move between `AVAILABLE`, `HELD` and `SOLD`.
 

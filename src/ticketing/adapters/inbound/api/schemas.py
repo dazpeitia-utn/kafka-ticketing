@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 from typing import Annotated, Literal, Self
 from uuid import UUID
 
-from pydantic import AfterValidator, AwareDatetime, BaseModel, Field
+from pydantic import AfterValidator, AwareDatetime, BaseModel, ConfigDict, Field
 
 from ticketing.application.models import (
     DeadLetter,
@@ -16,10 +16,13 @@ from ticketing.application.models import (
 from ticketing.domain.commands import PaymentScenario
 from ticketing.domain.entities import TicketedEvent
 from ticketing.domain.state_machine import OrderStatus, SeatStatus
+from ticketing.domain.value_objects import derive_payment_id
 
 _EVENT_ID = "0d7f4c1e-8a53-4b36-9f0e-2f1c7d5b8a10"
 _SEAT_ID = "5b1e2c9a-3f47-4d18-8c6b-7a9d0e4f2b31"
 _ORDER_ID = "e3a1b7c4-92d5-5f60-a8e2-4c6b1d9f7053"
+_USER_ID = "3b0e8f0e-61c9-4f0e-8d0a-6f1f4c7f2c02"
+_PAYMENT_ID = "6d0f2b8e-4c1a-5e97-b3f8-0a7c5d2e9146"
 _DEAD_LETTER_ID = "91c4e6d2-7b08-4a5f-b3d1-6e2f8a0c5d74"
 _TIME = "2026-06-01T21:00:00Z"
 
@@ -135,6 +138,43 @@ class OrderSummaryResponse(BaseModel):
             idempotency_key=summary.idempotency_key,
             created_at=summary.created_at,
         )
+
+
+class PaymentReviewResponse(BaseModel):
+    order: OrderResponse = Field(
+        description="The order. `reason` holds the last error and `updated_at` when it got here",
+        examples=[{"order_id": _ORDER_ID, "status": "PAYMENT_REVIEW"}],
+    )
+    user_id: UUID = Field(description="Buyer", examples=[_USER_ID])
+    payment_id: UUID = Field(
+        description="Idempotency key of the charge. Search for it in the payment gateway",
+        examples=[_PAYMENT_ID],
+    )
+    amount_cents: int = Field(description="Amount of the charge in cents", examples=[5000])
+    event_name: str = Field(description="Name of the event", examples=["Summer Festival"])
+    seat_label: str = Field(description="Row and number of the seat", examples=["A-01"])
+
+    @classmethod
+    def of(cls, summary: OrderSummary) -> Self:
+        return cls(
+            order=OrderResponse.of(summary.order),
+            user_id=summary.order.user_id,
+            payment_id=derive_payment_id(summary.order.order_id),
+            amount_cents=summary.amount_cents,
+            event_name=summary.event_name,
+            seat_label=summary.seat_label,
+        )
+
+
+class ConfirmReviewRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    gateway_ref: str = Field(
+        min_length=1,
+        max_length=200,
+        description="Reference of the charge in the payment gateway",
+        examples=["ch_3PqX7c2eZvKYlo2C"],
+    )
 
 
 class PaymentRequest(BaseModel):

@@ -22,6 +22,9 @@ open:
 | `GET /v1/orders/{order_id}/stream` | Sends every change of an order, live |
 | `POST /v1/orders/{order_id}/payment` | Requests the payment of an order |
 | `POST /v1/admin/events` | Creates an event and its seats |
+| `GET /v1/admin/payment-reviews` | Lists the orders whose charge has an unknown result |
+| `POST /v1/admin/payment-reviews/{order_id}/confirm` | Sells the seat, because the charge exists |
+| `POST /v1/admin/payment-reviews/{order_id}/cancel` | Releases the seat, because there was no charge |
 | `GET /v1/admin/dead-letters` | Lists failed messages |
 | `POST /v1/admin/dead-letters/{dead_letter_id}/replay` | Sends a failed message back to its topic |
 | `POST /v1/admin/dead-letters/{dead_letter_id}/discard` | Marks a failed message as not worth replaying |
@@ -102,6 +105,21 @@ With `API_DEMO_MODE=true`, the body of `POST /v1/orders/{order_id}/payment` can 
 The simulated outage ends there: once an operator replays the message, the payment is processed
 normally. Without a body, the result depends on the `PAYMENT_` settings.
 
+## Resolving payments in review
+
+An order in `PAYMENT_REVIEW` keeps its seat until an operator acts. Discarding its failed message is
+not enough.
+
+1. **Replay the message.** This is the safest option, because the gateway charges each payment once.
+   The order goes back to `PAYMENT_PROCESSING`.
+2. **Confirm** the order if the gateway has a charge with that `payment_id`. Send its reference in
+   `gateway_ref`.
+3. **Cancel** the order if there is no charge, or after refunding it. It ends in `PAYMENT_FAILED`, with
+   the reason `CANCELLED_BY_OPERATOR`.
+
+Confirming and cancelling cannot be undone. Afterwards, replaying the message has no effect, so you can
+discard it.
+
 ## Errors
 
 Every error has the same body. Programs should use `code`, because `message` can change.
@@ -118,6 +136,7 @@ Every error has the same body. Programs should use `code`, because `message` can
 | 409 | `seat_unavailable` | Choose another seat |
 | 409 | `idempotency_key_reused` | Use a new key for a different seat |
 | 409 | `invalid_state` | Get the order again. It may be paid already |
+| 409 | `gateway_ref_used` | Check the reference. Another payment has it |
 | 409 | `reservation_expired` | Book again with a new key |
 | 409 | `dead_letter_already_handled` | Nothing |
 | 422 | `invalid_request` | Fix the fields listed in `details` |

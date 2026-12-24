@@ -147,9 +147,35 @@ sequenceDiagram
     Operator->>DB: ticketing dlq list
     Operator->>Kafka: ticketing dlq replay
     Kafka->>PW: ticket.payment.requested with new retries
+    PW->>DB: Move the order back to PAYMENT_PROCESSING
     PW->>Gateway: Charge with the same payment id
     Gateway-->>PW: Approved
     PW->>DB: Save CONFIRMED and seat SOLD
+```
+
+Instead of replaying, the operator can look for the charge in the gateway and resolve the order by
+hand:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Operator
+    participant API
+    participant Gateway as Payment gateway
+    participant DB as PostgreSQL
+
+    Operator->>API: List payments in review
+    API-->>Operator: Orders with their payment id
+    Operator->>Gateway: Search for the payment id
+    alt The charge exists
+        Operator->>API: Confirm, with the gateway reference
+        API->>DB: Save CONFIRMED, seat SOLD and outbox in one transaction
+    else There is no charge, or it was refunded
+        Operator->>API: Cancel
+        API->>DB: Save PAYMENT_FAILED, seat AVAILABLE and outbox in one transaction
+    else A replay is charging it
+        API-->>Operator: 409 Conflict, nothing changes
+    end
 ```
 
 A declined card is an answer, not a failure. The order moves to `PAYMENT_FAILED` and the seat is

@@ -112,6 +112,11 @@ Index(
     orders.c.expires_at,
     postgresql_where=text("status = 'PENDING_PAYMENT'"),
 )
+Index(
+    "ix_orders_in_review",
+    orders.c.updated_at,
+    postgresql_where=text("status = 'PAYMENT_REVIEW'"),
+)
 
 payments = Table(
     "payments",

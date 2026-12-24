@@ -10,6 +10,11 @@ from ticketing.application.use_cases.dead_letters import (
     ListDeadLetters,
     ReplayDeadLetter,
 )
+from ticketing.application.use_cases.payment_reviews import (
+    CancelReviewedOrder,
+    ConfirmReviewedOrder,
+    ListPaymentReviews,
+)
 from ticketing.application.use_cases.queries import (
     GetEvent,
     GetOrder,
@@ -35,6 +40,9 @@ class ApiServices:
     get_event: GetEvent
     get_seat_map: GetSeatMap
     create_event: CreateEvent
+    list_payment_reviews: ListPaymentReviews
+    confirm_reviewed_order: ConfirmReviewedOrder
+    cancel_reviewed_order: CancelReviewedOrder
     list_dead_letters: ListDeadLetters
     replay_dead_letter: ReplayDeadLetter
     discard_dead_letter: DiscardDeadLetter
