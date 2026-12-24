@@ -15,6 +15,7 @@ from ticketing.adapters.outbound.payment.simulated import SimulatedPaymentGatewa
 from ticketing.application.errors import (
     DeadLetterAlreadyHandledError,
     DeadLetterNotFoundError,
+    GatewayReferenceUsedError,
     GatewayTimeoutError,
     OrderNotFoundError,
     SeatNotFoundError,
@@ -33,6 +34,11 @@ from ticketing.application.use_cases.dead_letters import (
     HandleDeadLetter,
     ListDeadLetters,
     ReplayDeadLetter,
+)
+from ticketing.application.use_cases.payment_reviews import (
+    CancelReviewedOrder,
+    ConfirmReviewedOrder,
+    ListPaymentReviews,
 )
 from ticketing.application.use_cases.process_payment import ProcessPayment
 from ticketing.application.use_cases.release_expired_reservations import (
@@ -99,6 +105,8 @@ class System:
         self.pay = ProcessPayment(self.new_uow, self.gateway, self.clock)
         self.release_expired = ReleaseExpiredReservations(self.new_uow, self.clock)
         self.handle_dead_letter = HandleDeadLetter(self.new_uow, self.clock)
+        self.confirm_review = ConfirmReviewedOrder(self.new_uow, self.clock)
+        self.cancel_review = CancelReviewedOrder(self.new_uow, self.clock)
 
     async def command(
         self, seat_id: SeatId, user: UserId | None = None, key: str = "k"
@@ -127,6 +135,12 @@ class System:
         """Reserve the seat and request its payment."""
         message = await self.reserved(seat_id)
         await self.request_payment(message.order_id, message.user_id)
+        return message
+
+    async def in_review(self, seat_id: SeatId) -> RequestPayment:
+        """Reserve the seat and leave its payment without a known result."""
+        message = await self.paying(seat_id)
+        await self.handle_dead_letter(self.dead_letter(), message)
         return message
 
     async def order(self, order_id: OrderId) -> Order:
@@ -439,16 +453,98 @@ async def test_a_simulated_outage_ends_once_the_order_is_in_review(
     for _ in range(3):  # The first attempt and its retries.
         with pytest.raises(GatewayTimeoutError):
             await pay(message)
-    async with system.new_uow() as uow:
-        order = await uow.orders.get_for_update(message.order_id)
-        assert order is not None
-        order.send_to_review("GatewayTimeoutError", system.clock.now())
-        await uow.orders.save(order)
-        await uow.commit()
+    await system.handle_dead_letter(system.dead_letter(), message)
 
     await pay(message)  # Replayed by an operator.
     assert (await system.order(message.order_id)).status is OrderStatus.CONFIRMED
     assert (await system.seat(seat_id)).status is SeatStatus.SOLD
+
+
+async def test_an_operator_confirms_a_charge_found_in_the_gateway(
+    system: System, seed_seats: SeedSeats
+) -> None:
+    first, second = await seed_seats(2)
+    message, other = await system.in_review(first), await system.in_review(second)
+    reviews = await ListPaymentReviews(system.new_uow)(10)
+    assert {item.order.order_id for item in reviews} == {message.order_id, other.order_id}
+
+    view = await system.confirm_review(message.order_id, "ch_1")
+    assert (view.status, view.reason) == (OrderStatus.CONFIRMED, None)
+    assert (await system.payment_status(message.order_id))[0] is PaymentStatus.SUCCEEDED
+    assert (await system.seat(first)).status is SeatStatus.SOLD
+
+    with pytest.raises(GatewayReferenceUsedError):
+        await system.confirm_review(other.order_id, "ch_1")
+    assert (await system.order(other.order_id)).status is OrderStatus.PAYMENT_REVIEW
+    [left] = await ListPaymentReviews(system.new_uow)(10)
+    assert left.order.order_id == other.order_id
+
+
+async def test_a_cancelled_review_frees_the_seat_and_is_never_charged(
+    system: System, seed_seats: SeedSeats
+) -> None:
+    [seat_id] = await seed_seats(1)
+    message = await system.in_review(seat_id)
+    view = await system.cancel_review(message.order_id)
+    assert (view.status, view.reason) == (OrderStatus.PAYMENT_FAILED, "CANCELLED_BY_OPERATOR")
+    assert (await system.seat(seat_id)).status is SeatStatus.AVAILABLE
+
+    await system.pay(message)  # Someone replays the message later.
+    assert system.gateway.calls == []
+    await system.reserved(seat_id)  # Another user can buy the seat.
+    for resolve in (
+        system.cancel_review(message.order_id),
+        system.confirm_review(message.order_id, "ch_1"),
+    ):
+        with pytest.raises(InvalidStateTransitionError):
+            await resolve
+
+
+async def test_only_orders_in_review_can_be_resolved(system: System, seed_seats: SeedSeats) -> None:
+    first, second = await seed_seats(2)
+    unpaid, paying = await system.reserved(first), await system.paying(second)
+    for message in (unpaid, paying):
+        with pytest.raises(InvalidStateTransitionError):
+            await system.cancel_review(message.order_id)
+        with pytest.raises(InvalidStateTransitionError):
+            await system.confirm_review(message.order_id, "ch_1")
+    with pytest.raises(OrderNotFoundError):
+        await system.cancel_review(OrderId(uuid4()))
+
+
+async def test_a_seat_is_not_released_while_a_replay_charges_it(
+    system: System, seed_seats: SeedSeats
+) -> None:
+    [seat_id] = await seed_seats(1)
+    message = await system.in_review(seat_id)
+
+    class SlowGateway(FakeGateway):
+        async def charge(
+            self, payment_id: PaymentId, amount: Money, scenario: PaymentScenario | None = None
+        ) -> ChargeResult:
+            with pytest.raises(InvalidStateTransitionError):
+                await system.cancel_review(message.order_id)
+            return await super().charge(payment_id, amount, scenario)
+
+    await ProcessPayment(system.new_uow, SlowGateway(), system.clock)(message)
+    assert (await system.order(message.order_id)).status is OrderStatus.CONFIRMED
+    assert (await system.seat(seat_id)).status is SeatStatus.SOLD
+
+
+async def test_a_replay_that_fails_again_returns_to_review(
+    system: System, seed_seats: SeedSeats
+) -> None:
+    [seat_id] = await seed_seats(1)
+    message = await system.in_review(seat_id)
+    system.gateway.script = [GatewayTimeoutError("still slow")]
+    with pytest.raises(GatewayTimeoutError):
+        await system.pay(message)
+    assert (await system.order(message.order_id)).status is OrderStatus.PAYMENT_PROCESSING
+
+    await system.handle_dead_letter(replace(system.dead_letter(), original_offset=1), message)
+    assert (await system.order(message.order_id)).status is OrderStatus.PAYMENT_REVIEW
+    assert (await system.payment_status(message.order_id))[0] is PaymentStatus.UNKNOWN
+    assert (await system.seat(seat_id)).status is SeatStatus.HELD
 
 
 async def test_a_dead_letter_does_not_touch_a_finished_order(

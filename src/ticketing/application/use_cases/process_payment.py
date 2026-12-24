@@ -45,12 +45,17 @@ class ProcessPayment:
             payment = await uow.payments.get_by_order(order.id)
             if payment is None:
                 raise OrderNotFoundError(f"order {order.id} has no payment")
+            scenario = command.scenario
+            if order.status is OrderStatus.PAYMENT_REVIEW:  # An operator replayed it.
+                scenario = None  # The simulated outage is over.
+                payment.resume()
+                order.resume_payment(self._clock.now())
+                await uow.orders.save(order)
+                await store_events(uow, order)
             payment.register_attempt()
             await uow.payments.save(payment)
             await uow.commit()
-            # A simulated outage ends once the order is in review, so an operator can replay it.
-            in_review = order.status is OrderStatus.PAYMENT_REVIEW
-            return payment, None if in_review else command.scenario
+            return payment, scenario
 
     async def _finish(self, command: RequestPayment, result: ChargeResult) -> None:
         async with self._new_uow() as uow:

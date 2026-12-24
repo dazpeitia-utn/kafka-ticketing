@@ -32,6 +32,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `ticketing create-event` command.
 - Reservation, payment and expiration workers.
 - Retry topics with delays of 5 and 30 seconds, and a dead letter queue.
+- Admin endpoints to list the payments in review, and to confirm or cancel their orders by hand.
 - `ticketing dlq` command to list, replay and discard failed messages.
 - `PAYMENT_REVIEW` status, which keeps the seat held while the result of a charge is unknown.
 - Simulated payment gateway with configurable latency and failure rates.
@@ -45,6 +46,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Replaying a payment moves its order from `PAYMENT_REVIEW` back to `PAYMENT_PROCESSING`, so nobody can
+  release its seat in the middle of a charge.
 - Logs from libraries are JSON too, like the rest.
 
 ### Fixed

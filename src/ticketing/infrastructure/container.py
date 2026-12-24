@@ -34,6 +34,11 @@ from ticketing.application.use_cases.dead_letters import (
     ListDeadLetters,
     ReplayDeadLetter,
 )
+from ticketing.application.use_cases.payment_reviews import (
+    CancelReviewedOrder,
+    ConfirmReviewedOrder,
+    ListPaymentReviews,
+)
 from ticketing.application.use_cases.queries import (
     GetEvent,
     GetOrder,
@@ -135,6 +140,9 @@ async def api_services() -> AsyncIterator[ApiServices]:
             get_event=GetEvent(new_uow),
             get_seat_map=GetSeatMap(seat_map, new_uow),
             create_event=CreateEvent(new_uow, clock),
+            list_payment_reviews=ListPaymentReviews(new_uow),
+            confirm_reviewed_order=ConfirmReviewedOrder(new_uow, clock),
+            cancel_reviewed_order=CancelReviewedOrder(new_uow, clock),
             list_dead_letters=ListDeadLetters(new_uow),
             replay_dead_letter=ReplayDeadLetter(new_uow, KafkaDeadLetterReplayer(sender)),
             discard_dead_letter=DiscardDeadLetter(new_uow),

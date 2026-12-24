@@ -11,6 +11,7 @@ from typing import Self
 
 from ticketing.domain.events import OrderStatusChanged, SeatStateChanged
 from ticketing.domain.exceptions import (
+    InvalidStateTransitionError,
     InvalidValueError,
     ReservationExpiredError,
     ReservationNotExpiredError,
@@ -192,6 +193,12 @@ class Order:
             raise ReservationExpiredError(f"order {self.id} expired at {self.expires_at}")
         self._move_to(OrderStatus.PAYMENT_PROCESSING, now)
 
+    def resume_payment(self, now: datetime) -> None:
+        """Charge again an order in review. Nobody can resolve it by hand meanwhile."""
+        if self.status is not OrderStatus.PAYMENT_REVIEW:
+            raise InvalidStateTransitionError("order", self.status, OrderStatus.PAYMENT_PROCESSING)
+        self._move_to(OrderStatus.PAYMENT_PROCESSING, now)
+
     def confirm(self, now: datetime) -> None:
         self._move_to(OrderStatus.CONFIRMED, now)
 
@@ -266,6 +273,9 @@ class Payment:
 
     def decline(self) -> None:
         self._move_to(PaymentStatus.DECLINED)
+
+    def resume(self) -> None:
+        self._move_to(PaymentStatus.PROCESSING)
 
     def mark_unknown(self) -> None:
         self._move_to(PaymentStatus.UNKNOWN)

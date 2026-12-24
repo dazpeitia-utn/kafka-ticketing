@@ -53,6 +53,10 @@ class OrderRepository(Protocol):
         """Return the newest orders of the user first."""
         ...
 
+    async def list_in_review(self, limit: int) -> Sequence[OrderSummary]:
+        """Return the orders in ``PAYMENT_REVIEW``, those that wait the longest first."""
+        ...
+
     async def lock_expired(self, now: datetime, limit: int) -> Sequence[Order]:
         """Lock unpaid orders whose hold ran out, skipping rows locked by others."""
         ...
@@ -74,7 +78,9 @@ class PaymentRepository(Protocol):
 
     async def add(self, payment: Payment) -> None: ...
 
-    async def save(self, payment: Payment) -> None: ...
+    async def save(self, payment: Payment) -> None:
+        """Raise ``GatewayReferenceUsedError`` if another payment has its gateway reference."""
+        ...
 
 
 class Inbox(Protocol):

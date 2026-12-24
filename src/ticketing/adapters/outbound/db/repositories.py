@@ -10,7 +10,7 @@ from typing import Any
 from uuid import UUID
 
 from psycopg.errors import UniqueViolation
-from sqlalchemy import Row, Select, func, select, update
+from sqlalchemy import ColumnElement, Row, Select, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -30,6 +30,7 @@ from ticketing.adapters.outbound.db.tables import (
 from ticketing.application.errors import (
     ActiveOrderExistsError,
     ConcurrentUpdateError,
+    GatewayReferenceUsedError,
     OrderAlreadyExistsError,
 )
 from ticketing.application.models import DeadLetter, DeadLetterStatus, OrderSummary, OrderView
@@ -153,6 +154,18 @@ class PostgresOrderRepository:
         )
 
     async def list_by_user(self, user_id: UserId, limit: int) -> Sequence[OrderSummary]:
+        return await self._list_summaries(
+            orders.c.user_id == user_id, orders.c.created_at.desc(), limit
+        )
+
+    async def list_in_review(self, limit: int) -> Sequence[OrderSummary]:
+        return await self._list_summaries(
+            orders.c.status == OrderStatus.PAYMENT_REVIEW, orders.c.updated_at, limit
+        )
+
+    async def _list_summaries(
+        self, condition: ColumnElement[bool], order_by: ColumnElement[Any], limit: int
+    ) -> Sequence[OrderSummary]:
         rows = await self._connection.execute(
             select(
                 orders,
@@ -162,8 +175,8 @@ class PostgresOrderRepository:
             )
             .join(events, events.c.id == orders.c.event_id)
             .join(seats, seats.c.id == orders.c.seat_id)
-            .where(orders.c.user_id == user_id)
-            .order_by(orders.c.created_at.desc(), orders.c.id)
+            .where(condition)
+            .order_by(order_by, orders.c.id)
             .limit(limit)
         )
         return [
@@ -297,7 +310,7 @@ class PostgresPaymentRepository:
         )
 
     async def save(self, payment: Payment) -> None:
-        result = await self._connection.execute(
+        statement = (
             update(payments)
             .where(payments.c.id == payment.id)
             .values(
@@ -307,6 +320,17 @@ class PostgresPaymentRepository:
                 updated_at=func.now(),
             )
         )
+        try:
+            result = await self._connection.execute(statement)
+        except IntegrityError as error:
+            if (
+                isinstance(error.orig, UniqueViolation)
+                and error.orig.diag.constraint_name == "uq_payments_gateway_ref"
+            ):
+                raise GatewayReferenceUsedError(
+                    f"{payment.gateway_ref} belongs to another payment"
+                ) from error
+            raise
         if result.rowcount != 1:
             raise ConcurrentUpdateError(f"payment {payment.id} does not exist")
 

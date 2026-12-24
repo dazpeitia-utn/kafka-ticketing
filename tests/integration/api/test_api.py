@@ -41,6 +41,11 @@ from ticketing.application.use_cases.dead_letters import (
     ListDeadLetters,
     ReplayDeadLetter,
 )
+from ticketing.application.use_cases.payment_reviews import (
+    CancelReviewedOrder,
+    ConfirmReviewedOrder,
+    ListPaymentReviews,
+)
 from ticketing.application.use_cases.process_payment import ProcessPayment
 from ticketing.application.use_cases.project_state import ProjectOrderStatus, ProjectSeatState
 from ticketing.application.use_cases.queries import (
@@ -59,6 +64,7 @@ from ticketing.application.use_cases.reserve_ticket import ReserveTicket
 from ticketing.application.use_cases.submit_booking import SubmitBooking
 from ticketing.domain.commands import RequestPayment, RequestReservation
 from ticketing.domain.events import Message, OrderStatusChanged, SeatStateChanged
+from ticketing.domain.value_objects import OrderId
 
 ADMIN = {"X-Admin-Key": "test-admin-key"}
 HOLD = timedelta(seconds=120)
@@ -212,6 +218,9 @@ async def api(
             get_event=GetEvent(new_uow),
             get_seat_map=GetSeatMap(seat_map, new_uow),
             create_event=CreateEvent(new_uow, clock),
+            list_payment_reviews=ListPaymentReviews(new_uow),
+            confirm_reviewed_order=ConfirmReviewedOrder(new_uow, clock),
+            cancel_reviewed_order=CancelReviewedOrder(new_uow, clock),
             list_dead_letters=ListDeadLetters(new_uow),
             replay_dead_letter=ReplayDeadLetter(new_uow, pipeline),
             discard_dead_letter=DiscardDeadLetter(new_uow),
@@ -526,6 +535,54 @@ async def test_dead_letters_can_be_listed_replayed_and_discarded(
     assert error(again) == (409, "dead_letter_already_handled")
     unknown = await api.http.post(f"{path}/{uuid4()}/replay", headers=ADMIN)
     assert error(unknown) == (404, "dead_letter_not_found")
+    assert (await api.http.get(path, headers=ADMIN)).json() == []
+
+
+async def test_an_operator_resolves_payments_in_review(
+    api: Api, new_uow: UnitOfWorkFactory
+) -> None:
+    event_id, seats = await api.event()
+    buyers = [uuid4(), uuid4()]
+    orders = [
+        (await api.book(event_id, seat, user)).json()["order_id"]
+        for seat, user in zip(seats, buyers, strict=False)
+    ]
+    await api.pipeline.run()
+    for order_id, user in zip(orders, buyers, strict=True):
+        await api.pay(order_id, user)
+        async with new_uow() as uow:  # What the DLQ worker does.
+            order = await uow.orders.get_for_update(OrderId(UUID(order_id)))
+            assert order is not None
+            payment = await uow.payments.get_by_order(order.id)
+            assert payment is not None
+            payment.mark_unknown()
+            order.send_to_review("GatewayTimeoutError", api.clock.now())
+            await uow.payments.save(payment)
+            await uow.orders.save(order)
+            await uow.commit()
+        api.clock.time += timedelta(seconds=1)
+
+    path = "/v1/admin/payment-reviews"
+    assert error(await api.http.get(path)) == (401, "unauthorized")
+    listed = (await api.http.get(path, headers=ADMIN)).json()
+    assert [(item["order"]["order_id"], item["user_id"]) for item in listed] == [
+        (order, str(user)) for order, user in zip(orders, buyers, strict=True)
+    ]
+    assert listed[0]["order"]["reason"] == "GatewayTimeoutError"
+
+    confirm, cancel = f"{path}/{orders[0]}/confirm", f"{path}/{orders[1]}/cancel"
+    blank = await api.http.post(confirm, headers=ADMIN, json={"gateway_ref": " "})
+    assert error(blank) == (422, "invalid_request")
+    confirmed = await api.http.post(confirm, headers=ADMIN, json={"gateway_ref": "ch_1"})
+    assert (confirmed.status_code, confirmed.json()["status"]) == (200, "CONFIRMED")
+    cancelled = await api.http.post(cancel, headers=ADMIN)
+    assert cancelled.json()["reason"] == "CANCELLED_BY_OPERATOR"
+    assert error(await api.http.post(cancel, headers=ADMIN)) == (409, "invalid_state")
+    unknown = await api.http.post(f"{path}/{uuid4()}/cancel", headers=ADMIN)
+    assert error(unknown) == (404, "order_not_found")
+
+    await api.pipeline.run()
+    assert await api.seat_statuses(event_id) == ["SOLD", "AVAILABLE", "AVAILABLE"]
     assert (await api.http.get(path, headers=ADMIN)).json() == []
 
 

@@ -58,6 +58,10 @@ class RateLimitedError(ApplicationError):
         self.retry_after_seconds = retry_after_seconds
 
 
+class GatewayReferenceUsedError(ApplicationError):
+    """Another payment already has this gateway reference."""
+
+
 class DemoModeDisabledError(ApplicationError):
     """The request uses a feature that only exists in demos."""
 

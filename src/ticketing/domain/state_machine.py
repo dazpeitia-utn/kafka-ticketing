@@ -57,7 +57,10 @@ ORDER_MACHINE = StateMachine[OrderStatus](
         OrderStatus.PAYMENT_PROCESSING: frozenset(
             {OrderStatus.CONFIRMED, OrderStatus.PAYMENT_FAILED, OrderStatus.PAYMENT_REVIEW}
         ),
-        OrderStatus.PAYMENT_REVIEW: frozenset({OrderStatus.CONFIRMED, OrderStatus.PAYMENT_FAILED}),
+        # Back to PAYMENT_PROCESSING when an operator replays the payment.
+        OrderStatus.PAYMENT_REVIEW: frozenset(
+            {OrderStatus.CONFIRMED, OrderStatus.PAYMENT_FAILED, OrderStatus.PAYMENT_PROCESSING}
+        ),
         OrderStatus.CONFIRMED: frozenset(),
         OrderStatus.REJECTED: frozenset(),
         OrderStatus.PAYMENT_FAILED: frozenset(),
@@ -80,7 +83,9 @@ PAYMENT_MACHINE = StateMachine[PaymentStatus](
         PaymentStatus.PROCESSING: frozenset(
             {PaymentStatus.SUCCEEDED, PaymentStatus.DECLINED, PaymentStatus.UNKNOWN}
         ),
-        PaymentStatus.UNKNOWN: frozenset({PaymentStatus.SUCCEEDED, PaymentStatus.DECLINED}),
+        PaymentStatus.UNKNOWN: frozenset(
+            {PaymentStatus.SUCCEEDED, PaymentStatus.DECLINED, PaymentStatus.PROCESSING}
+        ),
         PaymentStatus.SUCCEEDED: frozenset(),
         PaymentStatus.DECLINED: frozenset(),
     },
