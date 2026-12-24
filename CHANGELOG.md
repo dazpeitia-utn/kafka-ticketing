@@ -37,6 +37,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Simulated payment gateway with configurable latency and failure rates.
 - Hourly cleanup of published outbox messages after 7 days and inbox entries after 30 days.
 - Docker Compose environment with Kafka in KRaft mode, PostgreSQL, Redis and Kafka UI.
+- Stress test with Locust, which fails if a seat is sold twice or an order is paid twice.
+- GitHub Actions workflow with the checks, all the tests and the stress test.
+- `ticketing all-workers` command, which runs every worker in one process.
+- Deployment guide for managed services.
 - Project documentation: README, architecture, sequence diagrams, API guide and this changelog.
 
 ### Changed
@@ -47,6 +51,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Running out of PostgreSQL connections pauses the work, instead of sending messages to the dead
   letter queue.
+- Under heavy load, Redis commands get a connection in order of arrival, so none waits until it fails.
+- The API keeps idle connections open for 75 seconds. Clients could reuse one while it was closing.
 - `ticketing create-topics` tries again when the first connection to the cluster is replaced.
 
 [Unreleased]: https://github.com/dazpeitia-utn/kafka-ticketing/commits/main

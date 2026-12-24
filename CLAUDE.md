@@ -12,7 +12,7 @@ Documentation lives in this repository and changes in the same pull request as t
    `Changed`, `Deprecated`, `Removed`, `Fixed`, `Security`. Describe the effect, not the diff.
 2. **Docs in sync.** When an endpoint, Kafka topic, worker, environment variable or major flow is
    added or changed, update whichever of these describe it: `README.md`, `docs/architecture.md`,
-   `docs/sequences.md`, `docs/api.md`.
+   `docs/sequences.md`, `docs/api.md`, `docs/deployment.md`.
 3. **Endpoints.** Every FastAPI endpoint has a docstring, `tags`, `summary`, a response model and
    its HTTP error responses. Every Pydantic field in the API has a description and an example.
    The full checklist is in `docs/api.md`.
@@ -38,6 +38,8 @@ uv run pytest
 
 The Kafka tests are skipped if no broker is running. Start one with `docker compose up -d kafka`
 and set `TEST_KAFKA_BOOTSTRAP_SERVERS=localhost:9092`, which turns a missing broker into a failure.
+
+After a change to the booking or payment flow, run the stress test too. The README explains how.
 
 ## Design rules
 

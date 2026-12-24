@@ -1,7 +1,7 @@
 """Background processes. Each one runs until ``stop`` is set."""
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 
 import structlog
 
@@ -165,3 +165,18 @@ async def expiration_worker(stop: asyncio.Event) -> None:
         async with asyncio.TaskGroup() as group:
             group.create_task(run_periodically(release_batch, _EXPIRATION_INTERVAL_SECONDS, stop))
             group.create_task(run_periodically(purge, _PURGE_INTERVAL_SECONDS, stop))
+
+
+async def run_together(workers: Mapping[str, Worker], stop: asyncio.Event) -> None:
+    """Run several workers in this process. If one fails, all of them end.
+
+    A platform that restarts failed processes then starts them all again.
+    """
+
+    async def run(name: str, worker: Worker) -> None:
+        structlog.contextvars.bind_contextvars(process=name)  # Only affects this task.
+        await worker(stop)
+
+    async with asyncio.TaskGroup() as group:
+        for name, worker in workers.items():
+            group.create_task(run(name, worker))

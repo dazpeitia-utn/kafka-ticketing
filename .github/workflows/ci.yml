@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Asking for these servers turns a missing one into a failure instead of a skipped test.
+  TEST_DATABASE_URL: postgresql://ticketing:ticketing@127.0.0.1:5432/ticketing
+  TEST_REDIS_URL: redis://127.0.0.1:6379/0
+  TEST_KAFKA_BOOTSTRAP_SERVERS: localhost:9092
+
+jobs:
+  checks:
+    name: Lint, types and unit tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: uv sync --locked
+      - run: uv run ruff format --check .
+      - run: uv run ruff check .
+      - run: uv run mypy
+      - run: uv run lint-imports
+      - run: uv run pytest tests/unit
+
+  integration:
+    name: Integration tests (${{ matrix.name }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: PostgreSQL, Redis and API
+            services: postgres redis
+            tests: tests/integration/db tests/integration/use_cases tests/integration/redis tests/integration/api
+          - name: Kafka
+            services: postgres kafka
+            tests: tests/integration/kafka
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: uv sync --locked
+      - run: docker compose up -d --wait --wait-timeout 120 ${{ matrix.services }}
+      - run: uv run pytest ${{ matrix.tests }}
+      - if: failure()
+        run: docker compose logs --tail 200
+
+  stress:
+    name: Stress test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: uv sync --locked
+      - run: docker compose up --build -d --wait --wait-timeout 180
+      - name: 200 buyers compete for 10 seats
+        run: >
+          uv run locust -f stress/locustfile.py --headless --only-summary
+          -u 200 -r 200 -t 90s --decline-rate 0.2 --database-url "$TEST_DATABASE_URL"
+      - if: failure()
+        run: docker compose logs --tail 200
