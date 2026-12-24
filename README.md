@@ -1,5 +1,7 @@
 # Kafka Ticketing
 
+[![CI](https://github.com/dazpeitia-utn/kafka-ticketing/actions/workflows/ci.yml/badge.svg)](https://github.com/dazpeitia-utn/kafka-ticketing/actions/workflows/ci.yml)
+
 A ticket booking backend, in the style of Ticketmaster, built to sell each seat exactly once while
 many users compete for it. It uses Apache Kafka, PostgreSQL and Python, with a hexagonal
 architecture.
@@ -11,7 +13,8 @@ architecture.
 | Domain, use cases and PostgreSQL persistence | Done |
 | Outbox relay, workers, retries and dead letter queue | Done |
 | REST API, live order status (SSE), Redis and metrics | Done |
-| Locust stress test and public deployment | Planned |
+| Stress test, continuous integration and deployment guide | Done |
+| Public deployment | Planned |
 
 ## What it demonstrates
 
@@ -101,6 +104,7 @@ uv run ticketing payment-worker
 | `ticketing create-topics` | Creates the missing Kafka topics |
 | `ticketing create-event NAME` | Puts an event on sale. `--help` lists its options |
 | `ticketing api` | Runs the HTTP API |
+| `ticketing all-workers` | Runs every worker below in one process |
 | `ticketing outbox-relay` | Publishes outbox messages to Kafka |
 | `ticketing reservation-worker` | Holds or rejects seats |
 | `ticketing payment-worker` | Charges orders |
@@ -135,12 +139,25 @@ Tests create their own databases, topics and Redis keys, and delete them at the 
 
 ### Stress tests
 
-The Locust stress test is planned. Meanwhile, these tests race 100 users for 10 seats, and one user
-for 20 seats, against real PostgreSQL:
+With the containers running, 200 buyers compete for 10 seats:
 
 ```bash
-uv run pytest tests/integration -k racing
+uv run locust -f stress/locustfile.py --headless --only-summary -u 200 -r 200 -t 60s --database-url postgresql://ticketing:ticketing@127.0.0.1:5432/ticketing
 ```
+
+Buyers repeat some bookings and every payment. At the end, the test reads the orders and the charges,
+and fails if a seat was sold twice, an order was paid twice or any request failed.
+
+`--seats` changes the number of seats, and `--decline-rate 0.4` declines 40% of the payments, so their
+seats go back on sale. Without `--headless`, Locust opens its web page at <http://localhost:8089>.
+
+Results on a laptop with 12 cores, with everything on the same machine:
+
+| Buyers | Seats | Conditions | Requests | Failed | Seats sold twice |
+| --- | --- | --- | --- | --- | --- |
+| 200 | 10 | None | 2,103 | 0 | 0 |
+| 500 | 50 | 40% of payments declined | 18,110 | 0 | 0 |
+| 500 | 50 | The same, and two workers killed halfway | 37,330 | 0 | 0 |
 
 ### Simulating payment failures
 
@@ -155,6 +172,8 @@ PAYMENT_TIMEOUT_RATE=0.25 PAYMENT_UNAVAILABLE_RATE=0.25 docker compose up -d pay
 ```
 
 ### Other checks
+
+GitHub Actions runs these, all the tests and the stress test on every pull request.
 
 ```bash
 uv run ruff check .
@@ -200,27 +219,15 @@ Docker Compose sets its own database, Redis and Kafka addresses. From `.env` it 
 
 ## Deployment
 
-The project has not been deployed yet. It is prepared for managed services, but this setup is
-untested:
-
-1. **PostgreSQL**, such as Neon or Supabase. Paste its URL in `DATABASE_URL`, including
-   `?sslmode=require`.
-2. **Kafka** with SASL_SSL, such as Confluent Cloud. Set the `KAFKA_` variables and
-   `KAFKA_REPLICATION_FACTOR=3`.
-3. **Redis**, such as Upstash. Paste its URL in `REDIS_URL`.
-4. **API.** Set your own `API_ADMIN_KEY`, `API_HOST=0.0.0.0` and the address of your website in
-   `API_CORS_ORIGINS`. `X-User-Id` is not authentication, so put a real login in front of the API
-   before selling anything.
-5. **Processes.** Build one image from [docker/Dockerfile](docker/Dockerfile). Run
-   `alembic upgrade head` and `ticketing create-topics` once, then run the API and each worker
-   as its own long-lived service. Give them at least 40 seconds to stop.
-
-Reservation and payment workers scale up to 6 replicas each, one per partition. More than one relay
-is safe, but only one works at a time.
+The API and the workers run from one image, against managed PostgreSQL, Kafka and Redis. For a demo,
+two processes are enough: `ticketing api` and `ticketing all-workers`. The
+[deployment guide](docs/deployment.md) explains each step. The project has not been deployed to the
+cloud yet.
 
 ## Documentation
 
 - [Architecture](docs/architecture.md): components, Kafka topics, database and delivery guarantees
 - [Sequence diagrams](docs/sequences.md): the main flows, step by step
 - [API](docs/api.md): endpoints, live status, errors and the standard for new endpoints
+- [Deployment](docs/deployment.md): how to run it on managed services
 - [Changelog](CHANGELOG.md)

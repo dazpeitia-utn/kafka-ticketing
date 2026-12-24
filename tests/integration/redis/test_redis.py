@@ -204,3 +204,24 @@ async def test_a_broken_subscription_ends_the_streams_and_the_next_one_reconnect
         await store.put(replace(view, version=1))
         assert (await anext(again)).version == 1
         await again.aclose()
+
+
+async def test_commands_get_a_connection_in_order_of_arrival(redis: Redis) -> None:
+    small = create_redis(os.environ.get("TEST_REDIS_URL", "redis://127.0.0.1:6379/0"), 1)
+    pool, order = small.connection_pool, []
+    busy = await pool.get_connection()  # type: ignore[no-untyped-call]
+
+    async def command(number: int) -> None:
+        connection = await pool.get_connection()  # type: ignore[no-untyped-call]
+        order.append(number)
+        await asyncio.sleep(0)
+        await pool.release(connection)
+
+    waiting = [asyncio.create_task(command(number)) for number in range(5)]
+    await asyncio.sleep(0.05)
+    await pool.release(busy)
+    late = asyncio.create_task(command(5))
+    async with asyncio.timeout(5):
+        await asyncio.gather(*waiting, late)
+    assert order == [0, 1, 2, 3, 4, 5]
+    await small.aclose()

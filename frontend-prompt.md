@@ -141,8 +141,8 @@ Never present simulated data as real. If a screen needs something from this tabl
 mark it as "coming soon". For each one worth adding, propose the exact contract: method, path,
 request, response, errors and who can use it. I will take the proposals to the backend.
 
-The backend still plans a Locust stress test, continuous integration and a deployment guide. It is
-not deployed yet, so there is no public address.
+The backend has a Locust stress test, continuous integration and a deployment guide. It is not
+deployed yet, so there is no public address.
 
 ## 2. The product
 

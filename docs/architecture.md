@@ -88,7 +88,8 @@ errors or exhausted retries go to the DLQ.
 | `expiration-worker` | none | Releases unpaid seats every second and deletes old history every hour |
 | `projector` | `projector` | Copies orders and seats to Redis for the API |
 
-All of them run from the same image, with a different command.
+All of them run from the same image, with a different command. `ticketing all-workers` runs every
+worker in one process, for small deployments.
 
 ## Hexagonal layers
 

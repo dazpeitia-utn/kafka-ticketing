@@ -6,6 +6,7 @@ import json
 import signal
 import sys
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from uuid import UUID
 
 import structlog
@@ -53,6 +54,8 @@ def main() -> None:
             asyncio.run(_manage_dead_letters(arguments))
         except ApplicationError as error:
             sys.exit(str(error))
+    elif arguments.command == "all-workers":
+        asyncio.run(_run_worker(partial(workers.run_together, WORKERS)))
     else:
         asyncio.run(_run_worker(WORKERS[arguments.command]))
 
@@ -67,6 +70,7 @@ def _parse_arguments() -> argparse.Namespace:
     event.add_argument("--rows", type=int, default=5)
     event.add_argument("--seats-per-row", type=int, default=10)
     event.add_argument("--price-cents", type=int, default=5_000)
+    commands.add_parser("all-workers", help="run every worker in one process")
     for name in WORKERS:
         commands.add_parser(name, help=f"run the {name} process")
 
@@ -102,6 +106,8 @@ def _run_api() -> None:
         port=settings.port,
         log_config=None,
         access_log=False,
+        # Longer than the idle limit of most proxies, or they reuse connections already closed.
+        timeout_keep_alive=75,
         # Live streams never end by themselves.
         timeout_graceful_shutdown=5,
     )
