@@ -15,6 +15,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Guest sessions in demo mode, to buy without an account.
 - `ticketing save-user` command, which creates accounts with any role. Docker Compose uses it to create
   `operator@example.com`.
+- `docker-compose.prod.yml`, which runs the whole system on one server, with HTTPS, daily backups and only
+  the API open to the internet.
 - `API_TOKEN_SECRET`, `API_TOKEN_MINUTES` and `API_AUTH_RATE_LIMIT` settings.
 
 ### Changed

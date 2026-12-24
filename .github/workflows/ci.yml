@@ -32,6 +32,11 @@ jobs:
       - run: uv run mypy
       - run: uv run lint-imports
       - run: uv run pytest tests/unit
+      - name: Production Compose file
+        run: docker compose --env-file .env.production.example -f docker-compose.prod.yml config --quiet
+        env:
+          API_TOKEN_SECRET: only-to-check-the-file
+          POSTGRES_PASSWORD: only-to-check-the-file
 
   integration:
     name: Integration tests (${{ matrix.name }})

@@ -8,3 +8,6 @@ __pycache__/
 .coverage
 .env
 dist/
+.env.production
+backups/
+.idea/
