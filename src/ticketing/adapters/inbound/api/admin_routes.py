@@ -4,6 +4,7 @@ from uuid import UUID
 import structlog
 from fastapi import APIRouter, Path, Query
 
+from ticketing.adapters.inbound.api.authentication import Operator, Organizer
 from ticketing.adapters.inbound.api.errors import error_responses
 from ticketing.adapters.inbound.api.schemas import (
     ConfirmReviewRequest,
@@ -36,16 +37,22 @@ router = APIRouter(prefix="/v1/admin", tags=["Admin"])
     summary="Create an event",
     status_code=201,
     response_model=EventResponse,
-    responses=error_responses(401, 422),
+    responses=error_responses(401, 403, 422),
 )
-async def create_event(request: CreateEventRequest, services: Services) -> EventResponse:
-    """Put an event on sale with `rows` x `seats_per_row` seats, all at the same price."""
+async def create_event(
+    request: CreateEventRequest, user: Organizer, services: Services
+) -> EventResponse:
+    """Put an event on sale with `rows` x `seats_per_row` seats, all at the same price.
+
+    It needs the role `ORGANIZER` or `OPERATOR`. The rest of this section needs `OPERATOR`.
+    """
     event = await services.create_event(
         request.name,
         request.starts_at,
         seat_labels(request.rows, request.seats_per_row),
         Money(request.price_cents),
     )
+    log.info("event_created", event_id=str(event.id), user_id=str(user.user_id))
     return EventResponse.of(event)
 
 
@@ -53,9 +60,10 @@ async def create_event(request: CreateEventRequest, services: Services) -> Event
     "/dead-letters",
     summary="List failed messages",
     response_model=list[DeadLetterResponse],
-    responses=error_responses(401, 422),
+    responses=error_responses(401, 403, 422),
 )
 async def list_dead_letters(
+    _: Operator,
     services: Services,
     status: Annotated[
         DeadLetterStatus, Query(description="Only messages with this status")
@@ -73,14 +81,17 @@ async def list_dead_letters(
     status_code=204,
     response_model=None,
     response_description="The message is back in its topic",
-    responses=error_responses(401, 404, 409, 422),
+    responses=error_responses(401, 403, 404, 409, 422),
 )
-async def replay_dead_letter(dead_letter_id: DeadLetterIdPath, services: Services) -> None:
+async def replay_dead_letter(
+    dead_letter_id: DeadLetterIdPath, user: Operator, services: Services
+) -> None:
     """Send the message back to its original topic, with all its retries available again.
 
     Use it once the cause of the failure is fixed. A payment is never charged twice.
     """
     await services.replay_dead_letter(dead_letter_id)
+    log.info("dead_letter_replayed", id=str(dead_letter_id), user_id=str(user.user_id))
 
 
 @router.post(
@@ -89,20 +100,24 @@ async def replay_dead_letter(dead_letter_id: DeadLetterIdPath, services: Service
     status_code=204,
     response_model=None,
     response_description="The message is marked as discarded",
-    responses=error_responses(401, 404, 409, 422),
+    responses=error_responses(401, 403, 404, 409, 422),
 )
-async def discard_dead_letter(dead_letter_id: DeadLetterIdPath, services: Services) -> None:
+async def discard_dead_letter(
+    dead_letter_id: DeadLetterIdPath, user: Operator, services: Services
+) -> None:
     """Mark the message as not worth replaying. It stays stored, but leaves the pending list."""
     await services.discard_dead_letter(dead_letter_id)
+    log.info("dead_letter_discarded", id=str(dead_letter_id), user_id=str(user.user_id))
 
 
 @router.get(
     "/payment-reviews",
     summary="List payments in review",
     response_model=list[PaymentReviewResponse],
-    responses=error_responses(401, 422),
+    responses=error_responses(401, 403, 422),
 )
 async def list_payment_reviews(
+    _: Operator,
     services: Services,
     limit: Annotated[int, Query(ge=1, le=500, description="Most orders to return")] = 50,
 ) -> list[PaymentReviewResponse]:
@@ -118,17 +133,22 @@ async def list_payment_reviews(
     "/payment-reviews/{order_id}/confirm",
     summary="Confirm an order in review",
     response_model=OrderResponse,
-    responses=error_responses(401, 404, 409, 422),
+    responses=error_responses(401, 403, 404, 409, 422),
 )
 async def confirm_payment_review(
-    order_id: OrderIdPath, request: ConfirmReviewRequest, services: Services
+    order_id: OrderIdPath, request: ConfirmReviewRequest, user: Operator, services: Services
 ) -> OrderResponse:
     """Sell the seat, because the charge is in the gateway. It cannot be undone.
 
     Returns `409` if the order is not in review, for example while a replay is charging it.
     """
     order = await services.confirm_reviewed_order(OrderId(order_id), request.gateway_ref)
-    log.info("payment_review_confirmed", order_id=str(order_id), gateway_ref=request.gateway_ref)
+    log.info(
+        "payment_review_confirmed",
+        order_id=str(order_id),
+        gateway_ref=request.gateway_ref,
+        user_id=str(user.user_id),
+    )
     return OrderResponse.of(order)
 
 
@@ -136,9 +156,11 @@ async def confirm_payment_review(
     "/payment-reviews/{order_id}/cancel",
     summary="Cancel an order in review",
     response_model=OrderResponse,
-    responses=error_responses(401, 404, 409, 422),
+    responses=error_responses(401, 403, 404, 409, 422),
 )
-async def cancel_payment_review(order_id: OrderIdPath, services: Services) -> OrderResponse:
+async def cancel_payment_review(
+    order_id: OrderIdPath, user: Operator, services: Services
+) -> OrderResponse:
     """Release the seat. It cannot be undone.
 
     Do it only after checking in the gateway that the user was not charged, or after refunding
@@ -146,5 +168,5 @@ async def cancel_payment_review(order_id: OrderIdPath, services: Services) -> Or
     `409` if the order is not in review, for example while a replay is charging it.
     """
     order = await services.cancel_reviewed_order(OrderId(order_id))
-    log.info("payment_review_cancelled", order_id=str(order_id))
+    log.info("payment_review_cancelled", order_id=str(order_id), user_id=str(user.user_id))
     return OrderResponse.of(order)

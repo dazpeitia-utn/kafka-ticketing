@@ -4,6 +4,15 @@ from typing import Annotated
 
 from fastapi import Depends, Request
 
+from ticketing.application.ports.admission import RateLimiter
+from ticketing.application.use_cases.accounts import (
+    GetAccount,
+    LogIn,
+    RequireRole,
+    Sessions,
+    SignUp,
+    StartGuestSession,
+)
 from ticketing.application.use_cases.create_event import CreateEvent
 from ticketing.application.use_cases.dead_letters import (
     DiscardDeadLetter,
@@ -31,6 +40,14 @@ from ticketing.application.use_cases.submit_booking import SubmitBooking
 class ApiServices:
     """Everything the endpoints need. Tests build it with other adapters."""
 
+    sessions: Sessions
+    sign_up: SignUp
+    log_in: LogIn
+    start_guest_session: StartGuestSession
+    get_account: GetAccount
+    require_role: RequireRole
+    # Limits how often one address can use the public account endpoints.
+    address_limiter: RateLimiter
     submit_booking: SubmitBooking
     get_order: GetOrder
     list_orders: ListOrders

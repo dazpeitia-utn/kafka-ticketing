@@ -14,9 +14,13 @@ from ticketing.application.errors import (
     DeadLetterAlreadyHandledError,
     DeadLetterNotFoundError,
     DemoModeDisabledError,
+    EmailTakenError,
     EventNotFoundError,
+    ForbiddenError,
     GatewayReferenceUsedError,
     IdempotencyKeyReusedError,
+    InvalidCredentialsError,
+    InvalidTokenError,
     MessagePublishError,
     OrderNotFoundError,
     RateLimitedError,
@@ -33,11 +37,15 @@ from ticketing.domain.exceptions import (
 log = structlog.get_logger(__name__)
 
 _ERRORS: dict[type[Exception], tuple[int, str]] = {
+    InvalidTokenError: (401, "unauthorized"),
+    InvalidCredentialsError: (401, "invalid_credentials"),
+    ForbiddenError: (403, "forbidden"),
     DemoModeDisabledError: (403, "demo_mode_disabled"),
     EventNotFoundError: (404, "event_not_found"),
     SeatNotFoundError: (404, "seat_not_found"),
     OrderNotFoundError: (404, "order_not_found"),
     DeadLetterNotFoundError: (404, "dead_letter_not_found"),
+    EmailTakenError: (409, "email_taken"),
     SeatUnavailableError: (409, "seat_unavailable"),
     IdempotencyKeyReusedError: (409, "idempotency_key_reused"),
     GatewayReferenceUsedError: (409, "gateway_ref_used"),
@@ -49,11 +57,11 @@ _ERRORS: dict[type[Exception], tuple[int, str]] = {
 }
 
 _DESCRIPTIONS = {
-    401: ("The admin key is missing or wrong", "unauthorized", "invalid admin key"),
+    401: ("The token or the credentials are not valid", "unauthorized", "log in to continue"),
     403: (
-        "The demo mode is off",
-        "demo_mode_disabled",
-        "payment results can only be chosen in demo mode",
+        "The role of the user does not allow it, or it needs the demo mode",
+        "forbidden",
+        "your role cannot do this",
     ),
     404: ("It does not exist, or belongs to another user", "order_not_found", "order not found"),
     409: ("It conflicts with the current state", "seat_unavailable", "seat A-01 is taken"),
@@ -92,6 +100,8 @@ def _known_error(status: int, code: str) -> Callable[[Request, Exception], Await
         headers = None
         if isinstance(error, RateLimitedError):
             headers = {"Retry-After": str(error.retry_after_seconds)}
+        elif isinstance(error, InvalidTokenError):
+            headers = {"WWW-Authenticate": "Bearer"}
         return _respond(status, code, str(error), headers=headers)
 
     return handle
@@ -116,7 +126,7 @@ async def _invalid_request(_: Request, error: Exception) -> JSONResponse:
 async def _http_error(_: Request, error: Exception) -> JSONResponse:
     if not isinstance(error, HTTPException):
         raise error
-    codes = {401: "unauthorized", 404: "not_found", 405: "method_not_allowed"}
+    codes = {404: "not_found", 405: "method_not_allowed"}
     code = codes.get(error.status_code, "http_error")
     return _respond(error.status_code, code, error.detail, headers=error.headers)
 

@@ -65,11 +65,11 @@ async def test_a_seat_lock_ends_by_itself(redis: Redis, namespace: str) -> None:
 async def test_the_rate_limit_is_per_user_and_resets(redis: Redis, namespace: str) -> None:
     limiter = RedisRateLimiter(redis, limit=3, window_seconds=1, namespace=namespace)
     user = UserId(uuid4())
-    results = await asyncio.gather(*(limiter.acquire(user) for _ in range(5)))
+    results = await asyncio.gather(*(limiter.acquire(str(user)) for _ in range(5)))
     assert Counter(results) == {None: 3, 1: 2}
-    assert await limiter.acquire(UserId(uuid4())) is None
+    assert await limiter.acquire(str(uuid4())) is None
     await asyncio.sleep(1.1)
-    assert await limiter.acquire(user) is None
+    assert await limiter.acquire(str(user)) is None
 
 
 async def test_the_waiting_room_keeps_the_order_of_arrival(
@@ -150,7 +150,7 @@ async def test_the_seat_map_keeps_the_newest_version(redis: Redis, namespace: st
 async def test_an_unreachable_redis_is_a_transient_error() -> None:
     client = create_redis("redis://127.0.0.1:1/0")
     with pytest.raises(StorageUnavailableError):
-        await RedisRateLimiter(client, 1, 1).acquire(UserId(uuid4()))
+        await RedisRateLimiter(client, 1, 1).acquire(str(uuid4()))
     await client.aclose()
 
 

@@ -7,6 +7,31 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Accounts with email and password, and sessions that last one hour.
+- Roles: `BUYER`, `ORGANIZER` and `OPERATOR`. Only the last two can create events, and only operators
+  handle failed messages and payments in review.
+- Guest sessions in demo mode, to buy without an account.
+- `ticketing save-user` command, which creates accounts with any role. Docker Compose uses it to create
+  `operator@example.com`.
+- `API_TOKEN_SECRET`, `API_TOKEN_MINUTES` and `API_AUTH_RATE_LIMIT` settings.
+
+### Changed
+
+- Bookings and orders need an `Authorization: Bearer` header, and answer `401` without it.
+- The log records which user created an event, or resolved a payment or failed message.
+
+### Removed
+
+- `X-User-Id` header. The user comes from the token.
+- `X-Admin-Key` header and `API_ADMIN_KEY` setting. Admin endpoints need a role.
+
+### Security
+
+- Nobody can act as another user by sending their id.
+- Attempts to log in are limited, and passwords are stored with Argon2id.
+
 ## [0.1.0] - 2026-12-24
 
 ### Added

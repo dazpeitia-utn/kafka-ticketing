@@ -31,7 +31,7 @@ docker compose exec api ticketing create-event "Summer Festival"
 
 - API: `http://localhost:8000`, with Swagger at `/docs` and the schema at `/openapi.json`
 - CORS already allows `http://localhost:5173` and `http://localhost:3000`
-- Local admin key: `local-admin-key`
+- Local operator account: `operator@example.com`, with password `local-operator`
 
 The live `/openapi.json` is the source of truth. If it contradicts this document, follow the schema
 and tell me.
@@ -40,25 +40,33 @@ and tell me.
 
 | Endpoint | Needs | Result |
 | --- | --- | --- |
+| `POST /v1/auth/signup` | body `{email, password}` | `201` session. The password needs 10 to 128 characters |
+| `POST /v1/auth/login` | body `{email, password}` | `200` session |
+| `POST /v1/auth/guest` | demo mode, no body | `201` session of a new buyer without an account |
+| `GET /v1/auth/me` | token | `200` `{user_id, email, role}` |
 | `GET /v1/events?limit=` | nothing | `200` array of `{event_id, name, starts_at}`. Limit 1 to 100, default 20 |
 | `GET /v1/events/{event_id}` | nothing | `200` event |
 | `GET /v1/events/{event_id}/seats` | nothing | `200` array of `{seat_id, label, price_cents, status, version}` |
-| `POST /v1/bookings` | `X-User-Id`, `Idempotency-Key`, body `{event_id, seat_id}` | `202` order |
-| `GET /v1/orders?limit=` | `X-User-Id` | `200` array of the user's orders, newest first. Limit 1 to 100, default 50 |
-| `GET /v1/orders/{order_id}` | `X-User-Id` | `200` order |
-| `GET /v1/orders/{order_id}/stream` | `X-User-Id` | Server-sent events |
-| `POST /v1/orders/{order_id}/payment` | `X-User-Id`, optional body `{scenario}` | `202` order |
-| `POST /v1/admin/events` | `X-Admin-Key`, body `{name, starts_at, rows, seats_per_row, price_cents}` | `201` event |
-| `GET /v1/admin/dead-letters?status=&limit=` | `X-Admin-Key` | `200` array of failed messages |
-| `GET /v1/admin/payment-reviews?limit=` | `X-Admin-Key` | `200` array of payments in review |
-| `POST /v1/admin/payment-reviews/{order_id}/confirm` | `X-Admin-Key`, body `{gateway_ref}` | `200` order, now `CONFIRMED` |
-| `POST /v1/admin/payment-reviews/{order_id}/cancel` | `X-Admin-Key`, no body | `200` order, now `PAYMENT_FAILED` |
-| `POST /v1/admin/dead-letters/{dead_letter_id}/replay` | `X-Admin-Key` | `204` |
-| `POST /v1/admin/dead-letters/{dead_letter_id}/discard` | `X-Admin-Key` | `204` |
+| `POST /v1/bookings` | token, `Idempotency-Key`, body `{event_id, seat_id}` | `202` order |
+| `GET /v1/orders?limit=` | token | `200` array of the user's orders, newest first. Limit 1 to 100, default 50 |
+| `GET /v1/orders/{order_id}` | token | `200` order |
+| `GET /v1/orders/{order_id}/stream` | token | Server-sent events |
+| `POST /v1/orders/{order_id}/payment` | token, optional body `{scenario}` | `202` order |
+| `POST /v1/admin/events` | token of `ORGANIZER` or `OPERATOR`, body `{name, starts_at, rows, seats_per_row, price_cents}` | `201` event |
+| `GET /v1/admin/dead-letters?status=&limit=` | token of `OPERATOR` | `200` array of failed messages |
+| `GET /v1/admin/payment-reviews?limit=` | token of `OPERATOR` | `200` array of payments in review |
+| `POST /v1/admin/payment-reviews/{order_id}/confirm` | token of `OPERATOR`, body `{gateway_ref}` | `200` order, now `CONFIRMED` |
+| `POST /v1/admin/payment-reviews/{order_id}/cancel` | token of `OPERATOR`, no body | `200` order, now `PAYMENT_FAILED` |
+| `POST /v1/admin/dead-letters/{dead_letter_id}/replay` | token of `OPERATOR` | `204` |
+| `POST /v1/admin/dead-letters/{dead_letter_id}/discard` | token of `OPERATOR` | `204` |
 | `GET /health` | nothing | `200 {status}` |
 | `GET /ready` | nothing | `200` or `503`, `{ready, services: {postgres, redis, kafka}}` |
 | `GET /metrics` | nothing | Prometheus text, for the API process only |
 
+- **Session:** `{access_token, token_type, expires_at, user: {user_id, email, role}}`. Send the token as
+  `Authorization: Bearer <access_token>`. It lasts one hour and cannot be renewed: on
+  `401 unauthorized`, ask the user to log in again. To log out, forget it. `role` is `BUYER`, `ORGANIZER`
+  or `OPERATOR`, and signing up always creates a `BUYER`. `email` is `null` for guests.
 - **Order:** `{order_id, event_id, seat_id, status, reason, expires_at, updated_at, version,
   queue_position}`. `queue_position` only has a value while the order is `QUEUED`, and never in the
   stream.
@@ -107,10 +115,10 @@ Every error has the body `{code, message, details: [{field, message}]}`. Decide 
 
 | Status | `code` |
 | --- | --- |
-| 401 | `unauthorized` |
-| 403 | `demo_mode_disabled`. Hide the payment scenarios |
+| 401 | `unauthorized`, `invalid_credentials` |
+| 403 | `forbidden`, or `demo_mode_disabled`: hide the payment scenarios and the guest button |
 | 404 | `event_not_found`, `seat_not_found`, `order_not_found`, `dead_letter_not_found` |
-| 409 | `seat_unavailable`, `idempotency_key_reused`, `invalid_state`, `gateway_ref_used`, `reservation_expired`, `dead_letter_already_handled` |
+| 409 | `email_taken`, `seat_unavailable`, `idempotency_key_reused`, `invalid_state`, `gateway_ref_used`, `reservation_expired`, `dead_letter_already_handled` |
 | 422 | `invalid_request`, with the invalid fields in `details` |
 | 429 | `rate_limited`, with the seconds to wait in the `Retry-After` header |
 | 503 | `service_unavailable`. Repeat the request with the same idempotency key |
@@ -126,7 +134,7 @@ Every error has the body `{code, message, details: [{field, message}]}`. Decide 
   It can also mean that another request for the seat is in progress, so refresh the seat map.
 - Paying twice returns `409 invalid_state`. Get the order again instead of showing an error.
 - Each user can send 20 bookings every 10 seconds, by default. Repeated requests count.
-- **Live stream:** the browser `EventSource` cannot send `X-User-Id`, so read the stream with `fetch`.
+- **Live stream:** the browser `EventSource` cannot send the token, so read the stream with `fetch`.
   Each message has `id` (the order version), `event: order` and the order as JSON in `data`. Lines
   that start with `:` keep the connection open. The first message is the current status, and the
   stream closes at a final one. If it closes earlier, reconnect with increasing waits, then fall
@@ -141,7 +149,7 @@ Every error has the body `{code, message, details: [{field, message}]}`. Decide 
 
 | Id | Missing | What to do for now |
 | --- | --- | --- |
-| G1 | Login and roles. `X-User-Id` is any UUID, and the backend trusts it | A demo role switcher. Say in the UI and docs that it is not security |
+| G1 | Renewing a session, email verification and password recovery | Ask to log in again when the token expires |
 | G2 | Editing, publishing or pausing events, sections, several prices, sales totals | Only create events. Calculate occupancy from the seat map |
 | G3 | Consumer lag, outbox delay and worker health as JSON | Show `/ready` and link to Prometheus and Kafka UI, with configurable addresses |
 | G4 | History of an order or search by idempotency key | Show the changes that this browser received |
@@ -155,7 +163,7 @@ deployed yet, so there is no public address.
 
 ## 2. The product
 
-A demo role switcher offers three experiences, with route guards:
+The role of the session decides the experience, with route guards. The backend enforces it too:
 
 **Buyer**
 - Event list, with search by name. Load seats to show availability only for visible events.
@@ -176,7 +184,8 @@ A demo role switcher offers three experiences, with route guards:
 - Replay and discard, with a confirmation that explains the effect.
 
 **Concurrency Lab**, enabled with an environment variable. It uses the real API:
-- Many users, one seat: exactly one wins.
+- Many users, one seat: exactly one wins. Use one guest session per user. By default, an address can
+  create 30 per minute.
 - One user, one key, many repeated requests: they all return the same order. Stay under the limit of
   20 per 10 seconds.
 - One user, two seats: the second order ends in `REJECTED` with `ACTIVE_ORDER_EXISTS`.
@@ -226,7 +235,7 @@ types it, and it stays in memory or `sessionStorage`. Note that both use the sam
    the order stream and its fallback work, the contracts you propose for section "What does not exist
    yet", and any decision that you need from me. Wait for my approval.
 2. **Build in slices**, and wait for my approval after each one:
-   1. App shell, API client, order stream, role switcher and test setup
+   1. App shell, API client, order stream, login and test setup
    2. Buyer
    3. Concurrency Lab
    4. Organizer

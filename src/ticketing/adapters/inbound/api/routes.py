@@ -8,6 +8,7 @@ import structlog
 from fastapi import APIRouter, Header, Path, Query, Response
 from fastapi.responses import StreamingResponse
 
+from ticketing.adapters.inbound.api.authentication import CurrentUser
 from ticketing.adapters.inbound.api.errors import error_responses
 from ticketing.adapters.inbound.api.schemas import (
     BookingRequest,
@@ -22,20 +23,12 @@ from ticketing.application.errors import TransientError
 from ticketing.application.models import OrderView
 from ticketing.domain.exceptions import InvalidStateTransitionError
 from ticketing.domain.state_machine import OrderStatus
-from ticketing.domain.value_objects import EventId, IdempotencyKey, OrderId, SeatId, UserId
+from ticketing.domain.value_objects import EventId, IdempotencyKey, OrderId, SeatId
 
 log = structlog.get_logger(__name__)
 
 _KEEP_ALIVE_SECONDS = 15.0
 
-UserIdHeader = Annotated[
-    UUID,
-    Header(
-        alias="X-User-Id",
-        description="User making the request. The demo trusts it, it is not real authentication",
-        examples=["3b0e8f0e-61c9-4f0e-8d0a-6f1f4c7f2c02"],
-    ),
-]
 OrderIdPath = Annotated[
     UUID,
     Path(description="Order", examples=["e3a1b7c4-92d5-5f60-a8e2-4c6b1d9f7053"]),
@@ -97,11 +90,11 @@ async def get_seat_map(event_id: EventIdPath, services: Services) -> list[SeatRe
     status_code=202,
     response_model=OrderResponse,
     response_description="The booking is in the queue",
-    responses=error_responses(404, 409, 422, 429),
+    responses=error_responses(401, 404, 409, 422, 429),
 )
 async def book_seat(
     booking: BookingRequest,
-    user_id: UserIdHeader,
+    user: CurrentUser,
     idempotency_key: Annotated[
         str,
         Header(
@@ -124,7 +117,7 @@ async def book_seat(
     `PENDING_PAYMENT` means that the seat is held, and `REJECTED` explains why it is not.
     """
     order = await services.submit_booking(
-        UserId(user_id),
+        user.user_id,
         EventId(booking.event_id),
         SeatId(booking.seat_id),
         IdempotencyKey(idempotency_key),
@@ -138,10 +131,10 @@ async def book_seat(
     tags=["Orders"],
     summary="List my orders",
     response_model=list[OrderSummaryResponse],
-    responses=error_responses(422),
+    responses=error_responses(401, 422),
 )
 async def list_orders(
-    user_id: UserIdHeader,
+    user: CurrentUser,
     services: Services,
     limit: Annotated[int, Query(ge=1, le=100, description="Most orders to return")] = 50,
 ) -> list[OrderSummaryResponse]:
@@ -149,7 +142,7 @@ async def list_orders(
 
     An order appears once it leaves `QUEUED`. Until then, use **Get an order**.
     """
-    summaries = await services.list_orders(UserId(user_id), limit)
+    summaries = await services.list_orders(user.user_id, limit)
     return [OrderSummaryResponse.of(summary) for summary in summaries]
 
 
@@ -158,13 +151,11 @@ async def list_orders(
     tags=["Orders"],
     summary="Get an order",
     response_model=OrderResponse,
-    responses=error_responses(404, 422),
+    responses=error_responses(401, 404, 422),
 )
-async def get_order(
-    order_id: OrderIdPath, user_id: UserIdHeader, services: Services
-) -> OrderResponse:
+async def get_order(order_id: OrderIdPath, user: CurrentUser, services: Services) -> OrderResponse:
     """Return the current status of the order and, while it waits, its place in the queue."""
-    progress = await services.get_order(OrderId(order_id), UserId(user_id))
+    progress = await services.get_order(OrderId(order_id), user.user_id)
     return OrderResponse.of(progress.order, progress.queue_position)
 
 
@@ -183,20 +174,21 @@ async def get_order(
                 }
             }
         },
-        **error_responses(404, 422),
+        **error_responses(401, 404, 422),
     },
 )
 async def stream_order(
-    order_id: OrderIdPath, user_id: UserIdHeader, services: Services
+    order_id: OrderIdPath, user: CurrentUser, services: Services
 ) -> StreamingResponse:
     """Send the order now and after every change, as server-sent events.
 
     Each `order` event carries the same JSON as **Get an order**, without the queue position. The
     stream ends when the status is final. If it ends earlier, connect again.
 
-    The browser `EventSource` cannot send headers. Read this endpoint with `fetch`.
+    The browser `EventSource` cannot send the token. Read this endpoint with `fetch`.
+    The token is only checked at the start, so the stream continues if it expires.
     """
-    await services.get_order(OrderId(order_id), UserId(user_id))  # Checks that it is theirs.
+    await services.get_order(OrderId(order_id), user.user_id)  # Checks that it is theirs.
     return StreamingResponse(
         _to_events(services.watch_order(OrderId(order_id))),
         media_type="text/event-stream",
@@ -211,11 +203,11 @@ async def stream_order(
     status_code=202,
     response_model=OrderResponse,
     response_description="The payment was requested",
-    responses=error_responses(403, 404, 409, 422),
+    responses=error_responses(401, 403, 404, 409, 422),
 )
 async def pay_order(
     order_id: OrderIdPath,
-    user_id: UserIdHeader,
+    user: CurrentUser,
     services: Services,
     payment: PaymentRequest | None = None,
 ) -> OrderResponse:
@@ -226,14 +218,14 @@ async def pay_order(
 
     The body is optional. In demo mode, its `scenario` chooses the result of the charge.
     """
-    progress = await services.get_order(OrderId(order_id), UserId(user_id))
+    progress = await services.get_order(OrderId(order_id), user.user_id)
     if progress.order.status is OrderStatus.QUEUED:
         raise InvalidStateTransitionError(
             "order", OrderStatus.QUEUED, OrderStatus.PAYMENT_PROCESSING
         )
     scenario = payment.scenario if payment else None
     return OrderResponse.of(
-        await services.request_payment(OrderId(order_id), UserId(user_id), scenario)
+        await services.request_payment(OrderId(order_id), user.user_id, scenario)
     )
 
 

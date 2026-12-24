@@ -2,7 +2,9 @@
 
 import argparse
 import asyncio
+import getpass
 import json
+import os
 import signal
 import sys
 from datetime import UTC, datetime, timedelta
@@ -17,11 +19,15 @@ from ticketing.adapters.inbound.api.app import create_app
 from ticketing.adapters.outbound.clock import SystemClock
 from ticketing.adapters.outbound.db.unit_of_work import PostgresUnitOfWorkFactory
 from ticketing.adapters.outbound.kafka.admin import create_topics
+from ticketing.adapters.outbound.security.passwords import Argon2PasswordHasher
 from ticketing.adapters.topics import TOPICS
 from ticketing.application.errors import ApplicationError
 from ticketing.application.models import DeadLetter, DeadLetterStatus
+from ticketing.application.use_cases.accounts import SaveAccount
 from ticketing.application.use_cases.create_event import CreateEvent, seat_labels
-from ticketing.domain.value_objects import Money
+from ticketing.domain.entities import UserRole
+from ticketing.domain.exceptions import DomainError
+from ticketing.domain.value_objects import Email, Money
 from ticketing.infrastructure import container, workers
 from ticketing.infrastructure.config import ApiSettings, KafkaSettings, MetricsSettings
 from ticketing.infrastructure.logging import configure_logging
@@ -49,6 +55,11 @@ def main() -> None:
         _run_api()
     elif arguments.command == "create-event":
         asyncio.run(_create_event(arguments))
+    elif arguments.command == "save-user":
+        try:
+            asyncio.run(_save_user(arguments))
+        except (ApplicationError, DomainError) as error:
+            sys.exit(str(error))
     elif arguments.command == "dlq":
         try:
             asyncio.run(_manage_dead_letters(arguments))
@@ -70,6 +81,13 @@ def _parse_arguments() -> argparse.Namespace:
     event.add_argument("--rows", type=int, default=5)
     event.add_argument("--seats-per-row", type=int, default=10)
     event.add_argument("--price-cents", type=int, default=5_000)
+    user = commands.add_parser(
+        "save-user",
+        help="create an account, or replace its role and password",
+        description="The password comes from USER_PASSWORD, or is asked for.",
+    )
+    user.add_argument("email")
+    user.add_argument("--role", type=UserRole, choices=list(UserRole), required=True)
     commands.add_parser("all-workers", help="run every worker in one process")
     for name in WORKERS:
         commands.add_parser(name, help=f"run the {name} process")
@@ -97,7 +115,6 @@ def _run_api() -> None:
     settings = ApiSettings()
     app = create_app(
         container.api_services,
-        settings.admin_key.get_secret_value(),
         [origin.strip() for origin in settings.cors_origins.split(",") if origin.strip()],
     )
     uvicorn.run(
@@ -123,6 +140,15 @@ async def _create_event(arguments: argparse.Namespace) -> None:
             Money(arguments.price_cents),
         )
     log.info("event_created", id=str(event.id), name=event.name)
+
+
+async def _save_user(arguments: argparse.Namespace) -> None:
+    # Never as an argument, which other programs could read.
+    password = os.environ.get("USER_PASSWORD") or getpass.getpass("New password: ")
+    async with container.database(pool_size=1) as engine:
+        save_account = SaveAccount(PostgresUnitOfWorkFactory(engine), Argon2PasswordHasher())
+        user = await save_account(Email(arguments.email), password, arguments.role)
+    log.info("user_saved", id=str(user.id), role=user.role)
 
 
 async def _run_worker(worker: workers.Worker) -> None:

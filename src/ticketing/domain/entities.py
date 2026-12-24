@@ -26,6 +26,7 @@ from ticketing.domain.state_machine import (
     SeatStatus,
 )
 from ticketing.domain.value_objects import (
+    Email,
     EventId,
     IdempotencyKey,
     Money,
@@ -283,3 +284,25 @@ class Payment:
     def _move_to(self, target: PaymentStatus) -> None:
         PAYMENT_MACHINE.ensure(self.status, target)
         self.status = target
+
+
+class UserRole(StrEnum):
+    BUYER = "BUYER"
+    ORGANIZER = "ORGANIZER"
+    OPERATOR = "OPERATOR"
+
+
+@dataclass(slots=True, kw_only=True)
+class User:
+    """``version`` changes with the role or password, which ends the old staff sessions."""
+
+    id: UserId
+    email: Email
+    password_hash: str = field(repr=False)
+    role: UserRole
+    version: int = 1
+
+    def replace_access(self, password_hash: str, role: UserRole) -> None:
+        self.password_hash = password_hash
+        self.role = role
+        self.version += 1

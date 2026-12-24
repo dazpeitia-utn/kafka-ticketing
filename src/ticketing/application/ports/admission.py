@@ -6,12 +6,15 @@ These ports only save work. PostgreSQL is what prevents overselling.
 from datetime import datetime, timedelta
 from typing import Protocol
 
-from ticketing.domain.value_objects import EventId, OrderId, SeatId, UserId
+from ticketing.domain.value_objects import EventId, OrderId, SeatId
 
 
 class RateLimiter(Protocol):
-    async def acquire(self, user_id: UserId) -> int | None:
-        """Count a request. Return the seconds to wait if it is over the limit, or ``None``."""
+    async def acquire(self, key: str) -> int | None:
+        """Count a request of ``key``, such as a user.
+
+        Return the seconds to wait if it is over the limit, or ``None``.
+        """
         ...
 
 

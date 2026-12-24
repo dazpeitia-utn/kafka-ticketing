@@ -212,3 +212,39 @@ sequenceDiagram
 
 The order row is locked both to pay and to expire, so only one of them can win. Several expiration
 workers can run at once, because each one skips the rows locked by the others.
+
+## 5. Logging in and using a role
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor User
+    participant API
+    participant Redis
+    participant DB as PostgreSQL
+
+    User->>API: Log in with email and password
+    API->>Redis: Count the attempt
+    API->>DB: Find the account
+    alt Too many attempts
+        API-->>User: 429 with Retry-After
+    else Wrong email or password
+        API-->>User: 401 invalid_credentials
+    else Correct
+        API-->>User: Signed token, valid for one hour
+    end
+
+    User->>API: Book a seat with the token
+    Note over API: Check the signature and expiration, without queries
+    API-->>User: 202 Accepted
+
+    User->>API: Open an admin endpoint with the token
+    API->>DB: Check the current role and version of the account
+    alt The role allows it
+        API-->>User: The answer
+    else Another role
+        API-->>User: 403 forbidden
+    else The account changed
+        API-->>User: 401, log in again
+    end
+```

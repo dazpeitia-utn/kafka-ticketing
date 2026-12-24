@@ -14,13 +14,29 @@ def no_services() -> AbstractAsyncContextManager[ApiServices]:
     raise AssertionError("the schema does not need services")
 
 
-SCHEMA: dict[str, Any] = create_app(no_services, "admin-key").openapi()
+SCHEMA: dict[str, Any] = create_app(no_services).openapi()
 OPERATIONS = [
     pytest.param(operation, id=f"{method.upper()} {path}")
     for path, methods in SCHEMA["paths"].items()
     for method, operation in methods.items()
 ]
 SYSTEM_TAG = "System"
+PUBLIC = {
+    "GET /v1/events",
+    "GET /v1/events/{event_id}",
+    "GET /v1/events/{event_id}/seats",
+    "POST /v1/auth/signup",
+    "POST /v1/auth/login",
+    "POST /v1/auth/guest",
+    "GET /health",
+    "GET /ready",
+    "GET /metrics",
+}
+
+
+def test_every_other_endpoint_needs_a_token() -> None:
+    open_to_all = {param.id for param in OPERATIONS if "security" not in param.values[0]}  # type: ignore[operator]
+    assert open_to_all == PUBLIC
 
 
 def test_the_api_is_described() -> None:
@@ -49,9 +65,10 @@ def test_every_endpoint_documents_its_errors(operation: dict[str, Any]) -> None:
     assert "503" in responses
     if "parameters" in operation or "requestBody" in operation:
         assert "422" in responses
-    if "Admin" in operation["tags"]:
+    if "security" in operation:
         assert "401" in responses
-        assert operation["security"]
+    if "Admin" in operation["tags"]:
+        assert "403" in responses
     for status, response in responses.items():
         if status.startswith(("4", "5")):
             schema = response["content"]["application/json"]["schema"]

@@ -110,7 +110,11 @@ class ApiSettings(BaseSettings):
         env_prefix="API_", env_file=".env", extra="ignore", populate_by_name=True
     )
 
-    admin_key: SecretStr = Field(min_length=8)
+    # Signs the sessions. Without it, each start of the API creates one and ends the old sessions.
+    token_secret: SecretStr | None = None
+    token_minutes: int = Field(default=60, ge=1)
+    # Requests to sign up, log in or enter as a guest that one address can send per minute.
+    auth_rate_limit: int = Field(default=30, ge=1)
     host: str = "127.0.0.1"
     # Hosting platforms such as Railway and Render choose the port through PORT.
     port: int = Field(default=8000, validation_alias=AliasChoices("API_PORT", "PORT"))
@@ -120,3 +124,12 @@ class ApiSettings(BaseSettings):
     cors_origins: str = ""
     rate_limit: int = Field(default=20, ge=1)
     rate_window_seconds: int = Field(default=10, ge=1)
+
+    @field_validator("token_secret")
+    @classmethod
+    def _check_secret(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is None or not value.get_secret_value():  # Docker Compose sends it empty.
+            return None
+        if len(value.get_secret_value()) < 32:
+            raise ValueError("API_TOKEN_SECRET needs 32 characters or more")
+        return value

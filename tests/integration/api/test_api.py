@@ -8,7 +8,7 @@ import json
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -32,9 +32,20 @@ from ticketing.adapters.outbound.redis.read_models import (
     RedisOrderStatusStore,
     RedisSeatMapStore,
 )
+from ticketing.adapters.outbound.security.passwords import Argon2PasswordHasher
+from ticketing.adapters.outbound.security.tokens import JwtTokenIssuer
 from ticketing.application.errors import MessagePublishError, StorageUnavailableError
-from ticketing.application.models import DeadLetter, DeadLetterStatus
+from ticketing.application.models import DeadLetter, DeadLetterStatus, Identity
 from ticketing.application.ports.persistence import UnitOfWorkFactory
+from ticketing.application.use_cases.accounts import (
+    GetAccount,
+    LogIn,
+    RequireRole,
+    SaveAccount,
+    Sessions,
+    SignUp,
+    StartGuestSession,
+)
 from ticketing.application.use_cases.create_event import CreateEvent
 from ticketing.application.use_cases.dead_letters import (
     DiscardDeadLetter,
@@ -63,10 +74,22 @@ from ticketing.application.use_cases.request_payment import RequestOrderPayment
 from ticketing.application.use_cases.reserve_ticket import ReserveTicket
 from ticketing.application.use_cases.submit_booking import SubmitBooking
 from ticketing.domain.commands import RequestPayment, RequestReservation
+from ticketing.domain.entities import User, UserRole
 from ticketing.domain.events import Message, OrderStatusChanged, SeatStateChanged
-from ticketing.domain.value_objects import OrderId
+from ticketing.domain.value_objects import Email, OrderId, UserId
 
-ADMIN = {"X-Admin-Key": "test-admin-key"}
+NOW = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
+TOKENS = JwtTokenIssuer("a secret that only the tests know")
+PASSWORD = "four words are better"
+
+
+def token(user: UUID, role: UserRole = UserRole.BUYER, version: int = 1) -> dict[str, str]:
+    identity = Identity(user_id=UserId(user), role=role, version=version)
+    return {"Authorization": f"Bearer {TOKENS.issue(identity, NOW + timedelta(hours=1))}"}
+
+
+OPERATOR_ID = UserId(uuid4())
+ADMIN = token(OPERATOR_ID, UserRole.OPERATOR)
 HOLD = timedelta(seconds=120)
 
 
@@ -137,7 +160,7 @@ class Api:
         return await self.http.post(
             "/v1/bookings",
             json={"event_id": event_id, "seat_id": seat_id},
-            headers={"X-User-Id": str(user), "Idempotency-Key": key},
+            headers=as_user(user) | {"Idempotency-Key": key},
         )
 
     async def order(self, order_id: str, user: UUID) -> dict[str, Any]:
@@ -157,7 +180,7 @@ class Api:
 
 
 def as_user(user: UUID) -> dict[str, str]:
-    return {"X-User-Id": str(user)}
+    return token(user)
 
 
 def error(response: httpx.Response) -> tuple[int, str]:
@@ -195,11 +218,24 @@ async def api(
     async def healthy() -> None:
         pass
 
+    passwords = Argon2PasswordHasher()
+    sessions = Sessions(TOKENS, clock, timedelta(hours=1))
     checks: dict[str, Any] = {"postgres": healthy, "redis": healthy, "kafka": healthy}
 
     @asynccontextmanager
     async def services() -> AsyncIterator[ApiServices]:
         yield ApiServices(
+            sessions=sessions,
+            sign_up=SignUp(new_uow, passwords, sessions),
+            log_in=LogIn(
+                new_uow, passwords, sessions, RedisRateLimiter(redis, 3, 60, f"{namespace}login:")
+            ),
+            start_guest_session=StartGuestSession(sessions, demo_mode),
+            get_account=GetAccount(new_uow),
+            require_role=RequireRole(new_uow),
+            address_limiter=RedisRateLimiter(
+                redis, limit=8, window_seconds=60, namespace=namespace
+            ),
             submit_booking=SubmitBooking(
                 pipeline,
                 statuses,
@@ -227,7 +263,17 @@ async def api(
             readiness_checks=checks,
         )
 
-    app = create_app(services, ADMIN["X-Admin-Key"], ["https://shop.example"])
+    async with new_uow() as uow:
+        await uow.users.add(
+            User(
+                id=OPERATOR_ID,
+                email=Email("operator@example.com"),
+                password_hash=await passwords.hash(PASSWORD),
+                role=UserRole.OPERATOR,
+            )
+        )
+        await uow.commit()
+    app = create_app(services, ["https://shop.example"])
     transport = httpx.ASGITransport(app, raise_app_exceptions=False)
     async with (
         app.router.lifespan_context(app),
@@ -374,7 +420,7 @@ async def test_users_list_their_own_orders_newest_first(api: Api) -> None:
     limited = await api.http.get("/v1/orders?limit=1", headers=as_user(user))
     assert limited.json() == orders[:1]
     assert (await api.http.get("/v1/orders", headers=as_user(uuid4()))).json() == []
-    assert error(await api.http.get("/v1/orders")) == (422, "invalid_request")
+    assert error(await api.http.get("/v1/orders")) == (401, "unauthorized")
 
 
 async def test_a_demo_can_choose_a_declined_payment(api: Api) -> None:
@@ -476,25 +522,131 @@ async def test_unknown_things_are_not_found(api: Api) -> None:
 
 
 async def test_invalid_requests_name_the_field(api: Api) -> None:
-    response = await api.http.post(
-        "/v1/bookings", json={"event_id": "x"}, headers={"Idempotency-Key": "k"}
-    )
+    response = await api.http.post("/v1/bookings", json={"event_id": "x"}, headers=as_user(uuid4()))
     assert error(response) == (422, "invalid_request")
     fields = {detail["field"] for detail in response.json()["details"]}
-    assert fields == {"header.X-User-Id", "body.event_id", "body.seat_id"}
+    assert fields == {"header.Idempotency-Key", "body.event_id", "body.seat_id"}
 
     event_id, [seat, *_] = await api.event()
     assert error(await api.book(event_id, seat, uuid4(), key="  ")) == (422, "invalid_request")
 
 
-async def test_admin_endpoints_need_the_key(api: Api) -> None:
-    path = "/v1/admin/dead-letters"
-    assert error(await api.http.get(path)) == (401, "unauthorized")
-    assert error(await api.http.get(path, headers={"X-Admin-Key": "wrong-key"})) == (
-        401,
-        "unauthorized",
+async def test_an_account_can_sign_up_log_in_and_buy(api: Api) -> None:
+    credentials = {"email": " Ana@Example.com", "password": PASSWORD}
+    created = await api.http.post("/v1/auth/signup", json=credentials)
+    assert created.status_code == 201
+    user = created.json()["user"]
+    assert (user["email"], user["role"]) == ("ana@example.com", "BUYER")
+    again = await api.http.post("/v1/auth/signup", json=credentials)
+    assert error(again) == (409, "email_taken")
+
+    session = (await api.http.post("/v1/auth/login", json=credentials)).json()
+    assert (session["user"], session["expires_at"]) == (user, "2026-01-01T13:00:00Z")
+    headers = {"Authorization": f"Bearer {session['access_token']}"}
+    assert (await api.http.get("/v1/auth/me", headers=headers)).json() == user
+
+    event_id, [seat, *_] = await api.event()
+    booked = await api.http.post(
+        "/v1/bookings",
+        json={"event_id": event_id, "seat_id": seat},
+        headers=headers | {"Idempotency-Key": "k"},
     )
-    assert (await api.http.get(path, headers=ADMIN)).json() == []
+    assert (await api.order(booked.json()["order_id"], UUID(user["user_id"])))["queue_position"]
+
+    api.clock.time += timedelta(hours=1)
+    assert error(await api.http.get("/v1/orders", headers=headers)) == (401, "unauthorized")
+
+
+async def test_nobody_can_choose_their_role(api: Api) -> None:
+    body = {"email": "eve@example.com", "password": PASSWORD, "role": "OPERATOR"}
+    created = await api.http.post("/v1/auth/signup", json=body)
+    assert created.json()["user"]["role"] == "BUYER"
+    short = await api.http.post("/v1/auth/signup", json=body | {"password": "short"})
+    assert error(short) == (422, "invalid_request")
+    assert "short" not in short.json()["details"][0]["message"].split()
+    for email in ("eve", "eve@x", "a\u0000@example.com"):
+        invalid = await api.http.post("/v1/auth/signup", json=body | {"email": email})
+        assert error(invalid) == (422, "invalid_request")
+
+
+async def test_wrong_credentials_look_the_same_and_are_limited(api: Api) -> None:
+    async def log_in(email: str, password: str) -> httpx.Response:
+        body = {"email": email, "password": password}
+        return await api.http.post("/v1/auth/login", json=body)
+
+    unknown = await log_in("nobody@example.com", PASSWORD)
+    wrong = [await log_in("operator@example.com", "not the password") for _ in range(3)]
+    assert error(unknown) == (401, "invalid_credentials")
+    assert {response.text for response in wrong} == {unknown.text}
+
+    blocked = await log_in("operator@example.com", PASSWORD)
+    assert error(blocked) == (429, "rate_limited")
+    assert int(blocked.headers["Retry-After"]) >= 1
+
+
+async def test_one_address_cannot_create_sessions_without_limit(api: Api) -> None:
+    answers = [(await api.http.post("/v1/auth/guest")).status_code for _ in range(9)]
+    assert answers == [201] * 8 + [429]
+
+
+async def test_a_guest_is_a_new_buyer_without_an_account(api: Api) -> None:
+    first, second = [(await api.http.post("/v1/auth/guest")).json() for _ in range(2)]
+    assert first["user"]["user_id"] != second["user"]["user_id"]
+    headers = {"Authorization": f"Bearer {first['access_token']}"}
+    assert first["user"] | {"email": None, "role": "BUYER"} == first["user"]
+    assert (await api.http.get("/v1/auth/me", headers=headers)).json() == first["user"]
+    assert (await api.http.get("/v1/orders", headers=headers)).json() == []
+
+
+@pytest.mark.parametrize("demo_mode", [False])
+async def test_guests_need_the_demo_mode(api: Api) -> None:
+    assert error(await api.http.post("/v1/auth/guest")) == (403, "demo_mode_disabled")
+
+
+async def test_private_endpoints_need_a_valid_token(api: Api) -> None:
+    other_key = JwtTokenIssuer("a different secret, also long enough")
+    operator = Identity(user_id=OPERATOR_ID, role=UserRole.OPERATOR, version=1)
+    forged = other_key.issue(operator, NOW + timedelta(hours=1))
+    for headers in (
+        {},
+        {"Authorization": "Bearer nonsense"},
+        {"Authorization": f"Bearer {forged}"},
+        {"X-User-Id": str(uuid4())},
+    ):
+        for path in ("/v1/orders", "/v1/auth/me", "/v1/admin/dead-letters"):
+            response = await api.http.get(path, headers=headers)
+            assert error(response) == (401, "unauthorized")
+            assert response.headers["WWW-Authenticate"] == "Bearer"
+
+
+async def test_each_role_has_its_own_endpoints(api: Api, new_uow: UnitOfWorkFactory) -> None:
+    save_account = SaveAccount(new_uow, Argon2PasswordHasher())
+    organizer = await save_account(Email("org@example.com"), PASSWORD, UserRole.ORGANIZER)
+    as_organizer = token(organizer.id, UserRole.ORGANIZER)
+    # An empty body reaches the validation only if the role is allowed.
+    events, letters = "/v1/admin/events", "/v1/admin/dead-letters"
+    assert (await api.http.post(events, headers=as_organizer, json={})).status_code == 422
+    assert error(await api.http.get(letters, headers=as_organizer)) == (403, "forbidden")
+    buyer = as_user(uuid4())
+    assert error(await api.http.post(events, headers=buyer, json={})) == (403, "forbidden")
+    assert (await api.http.get(letters, headers=ADMIN)).json() == []
+
+
+async def test_changing_an_account_ends_its_staff_sessions(
+    api: Api, new_uow: UnitOfWorkFactory
+) -> None:
+    save_account = SaveAccount(new_uow, Argon2PasswordHasher())
+    email, path = Email("operator@example.com"), "/v1/admin/dead-letters"
+    await save_account(email, PASSWORD, UserRole.OPERATOR)  # Nothing changes.
+    assert (await api.http.get(path, headers=ADMIN)).status_code == 200
+
+    changed = await save_account(email, "another long password", UserRole.OPERATOR)
+    assert changed.id == OPERATOR_ID
+    assert error(await api.http.get(path, headers=ADMIN)) == (401, "unauthorized")
+    old = {"email": email.value, "password": PASSWORD}
+    assert error(await api.http.post("/v1/auth/login", json=old)) == (401, "invalid_credentials")
+    new = token(OPERATOR_ID, UserRole.OPERATOR, version=2)
+    assert (await api.http.get(path, headers=new)).status_code == 200
 
 
 async def test_dead_letters_can_be_listed_replayed_and_discarded(

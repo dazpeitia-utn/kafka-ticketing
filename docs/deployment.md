@@ -46,10 +46,15 @@ Only the API needs these:
 
 | Variable | Value |
 | --- | --- |
-| `API_ADMIN_KEY` | A long random text. `openssl rand -hex 32` creates one |
+| `API_TOKEN_SECRET` | A long random text. `openssl rand -hex 32` creates one. Every copy of the API needs the same |
+| `FORWARDED_ALLOW_IPS` | Address of the proxy in front of the API. See below |
 | `API_HOST` | `0.0.0.0` |
 | `API_CORS_ORIGINS` | Address of the web app, such as `https://tickets.example.com` |
 | `API_DEMO_MODE` | `true` only for a public demo with the simulated gateway |
+
+Without `FORWARDED_ALLOW_IPS`, all the users behind a proxy share its address, and so the limit of
+`API_AUTH_RATE_LIMIT`. Use `*` only if nobody can reach the API without the proxy, and the proxy replaces
+the `X-Forwarded-For` header that clients send.
 
 The API listens on `PORT` if the platform sets it, and on 8000 otherwise.
 
@@ -69,6 +74,12 @@ docker run --rm --env-file production.env ticketing alembic upgrade head
 
 ```bash
 docker run --rm --env-file production.env ticketing ticketing create-topics
+```
+
+Create your operator account. It asks for a password:
+
+```bash
+docker run --rm -it --env-file production.env ticketing ticketing save-user you@example.com --role OPERATOR
 ```
 
 `production.env` holds the variables above. Keep it out of the repository.
@@ -95,8 +106,8 @@ Build both from [docker/Dockerfile](../docker/Dockerfile), with a different comm
 curl https://your-api.example.com/ready
 ```
 
-It must answer `{"ready":true,...}` with every service in `true`. Then create an event with
-`POST /v1/admin/events` and buy a seat in `/docs`.
+It must answer `{"ready":true,...}` with every service in `true`. Then log in as the operator, create an
+event with `POST /v1/admin/events` and buy a seat in `/docs`.
 
 ## Growing
 
@@ -114,7 +125,8 @@ Replace `all-workers` with one service per worker, and give more replicas to the
 
 ## Before selling real tickets
 
-- `X-User-Id` is not authentication. Put a real login in front of the API.
+- Verify the email of new accounts, and add a way to recover a password.
+- Turn off `API_DEMO_MODE`, which lets anyone enter as a guest.
+- Serve the API only over HTTPS. Tokens and passwords travel in the requests.
 - `/metrics` and `/docs` are public. Restrict them at the proxy if that matters to you.
-- The payment gateway is simulated. A real one needs a new adapter for the `PaymentGateway` port, and
-  `API_DEMO_MODE=false`.
+- The payment gateway is simulated. A real one needs a new adapter for the `PaymentGateway` port.

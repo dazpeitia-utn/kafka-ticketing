@@ -15,6 +15,7 @@ from ticketing.adapters.outbound.db.repositories import (
     PostgresOutbox,
     PostgresPaymentRepository,
     PostgresSeatRepository,
+    PostgresUserRepository,
 )
 from ticketing.application.errors import StorageUnavailableError
 
@@ -52,6 +53,7 @@ class PostgresUnitOfWork:
         self.seats = PostgresSeatRepository(self._connection)
         self.orders = PostgresOrderRepository(self._connection)
         self.payments = PostgresPaymentRepository(self._connection)
+        self.users = PostgresUserRepository(self._connection)
         self.inbox = PostgresInbox(self._connection)
         self.outbox = PostgresOutbox(self._connection)
         self.dead_letters = PostgresDeadLetterRepository(self._connection)

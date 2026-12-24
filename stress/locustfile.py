@@ -50,7 +50,10 @@ logging.getLogger("httpx").setLevel(logging.WARNING)  # One line per buyer at th
 def add_options(parser: Any) -> None:
     parser.add_argument("--seats", type=int, default=10, help="seats on sale, up to 99")
     parser.add_argument("--decline-rate", type=float, default=0, help="needs API_DEMO_MODE")
-    parser.add_argument("--admin-key", default="local-admin-key", env_var="API_ADMIN_KEY")
+    parser.add_argument("--operator-email", default="operator@example.com")
+    parser.add_argument(
+        "--operator-password", default="local-operator", env_var="OPERATOR_PASSWORD"
+    )
     parser.add_argument(
         "--database-url", default="", help="also count the charges stored in PostgreSQL"
     )
@@ -68,13 +71,21 @@ def api(environment: Any) -> Iterator[httpx.Client]:
         yield client
 
 
+def bearer(session: Any) -> dict[str, str]:
+    return {"Authorization": f"Bearer {session['access_token']}"}
+
+
 class Buyer(FastHttpUser):
     host = "http://127.0.0.1:8000"
     wait_time = between(0.1, 0.5)
     concurrency = 4  # For the repeated requests.
 
     def on_start(self) -> None:
-        self.headers = {"X-User-Id": str(uuid4())}
+        with self.client.post("/v1/auth/guest", catch_response=True) as response:
+            if response.status_code != 201:  # It needs API_DEMO_MODE.
+                response.failure(f"status {response.status_code}")
+                raise StopUser
+            self.headers = bearer(response.json())
         sale.buyers.append(self)
         sale.everyone_ready.wait()
 
@@ -167,9 +178,14 @@ class Buyer(FastHttpUser):
 def put_on_sale(environment: Any, **_: Any) -> None:
     options = environment.parsed_options
     with api(environment) as client:
+        login = client.post(
+            "/v1/auth/login",
+            json={"email": options.operator_email, "password": options.operator_password},
+        )
+        login.raise_for_status()
         response = client.post(
             "/v1/admin/events",
-            headers={"X-Admin-Key": options.admin_key},
+            headers=bearer(login.json()),
             json={
                 "name": f"Stress test {datetime.now(UTC):%Y-%m-%d %H:%M:%S}",
                 "starts_at": (datetime.now(UTC) + timedelta(days=30)).isoformat(),
