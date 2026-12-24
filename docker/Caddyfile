@@ -1,0 +1,17 @@
+# HTTPS in front of the API. Caddy also redirects HTTP to it.
+{$API_DOMAIN} {
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		-Server
+	}
+
+	# Prometheus metrics are for the people who run the system.
+	respond /metrics 404
+
+	request_body {
+		max_size 64KB
+	}
+
+	reverse_proxy api:8000
+}

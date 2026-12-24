@@ -1,0 +1,223 @@
+# The whole system on one server, with HTTPS. The guide is in docs/deployment.md.
+#
+#   docker compose --env-file .env.production -f docker-compose.prod.yml up --build -d
+name: ticketing-prod
+
+x-service: &service
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+  logging: # Without a limit, the logs would fill the disk.
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: "3"
+
+x-app: &app
+  <<: *service
+  build:
+    context: .
+    dockerfile: docker/Dockerfile
+  image: ticketing:production
+  cap_drop: [ALL]
+
+x-app-environment: &app-environment
+  DATABASE_URL: postgresql://ticketing:${POSTGRES_PASSWORD:?set it in .env.production}@postgres:5432/ticketing
+  KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+  REDIS_URL: redis://redis:6379/0
+  BOOKING_HOLD_SECONDS: ${BOOKING_HOLD_SECONDS:-120}
+
+services:
+  # The only service that the internet can reach. It gets the certificate and renews it by itself.
+  caddy:
+    <<: *service
+    image: caddy:2.11.9-alpine
+    environment:
+      API_DOMAIN: ${API_DOMAIN:?set it in .env.production}
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+    volumes:
+      - ./docker/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+    networks: [public]
+    mem_limit: 128m
+    depends_on:
+      api:
+        condition: service_healthy
+
+  api:
+    <<: *app
+    command: ["ticketing", "api"]
+    environment:
+      <<: *app-environment
+      API_HOST: 0.0.0.0
+      API_TOKEN_SECRET: ${API_TOKEN_SECRET:?set it in .env.production}
+      API_TOKEN_MINUTES: ${API_TOKEN_MINUTES:-60}
+      API_CORS_ORIGINS: ${API_CORS_ORIGINS:?set it in .env.production}
+      API_DEMO_MODE: ${API_DEMO_MODE:-false}
+      API_RATE_LIMIT: ${API_RATE_LIMIT:-20}
+      API_RATE_WINDOW_SECONDS: ${API_RATE_WINDOW_SECONDS:-10}
+      API_AUTH_RATE_LIMIT: ${API_AUTH_RATE_LIMIT:-30}
+      # Safe because only Caddy can reach the API, and it replaces the header that clients send.
+      FORWARDED_ALLOW_IPS: "*"
+    networks: [public, internal]
+    mem_limit: 512m
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      create-topics:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request as r; r.urlopen('http://127.0.0.1:8000/ready', timeout=5)"
+      interval: 10s
+      timeout: 6s
+      retries: 10
+
+  workers:
+    <<: *app
+    command: ["ticketing", "all-workers"]
+    environment:
+      <<: *app-environment
+      DATABASE_POOL_SIZE: 3
+      PAYMENT_LATENCY_MS: ${PAYMENT_LATENCY_MS:-200}
+      PAYMENT_DECLINE_RATE: ${PAYMENT_DECLINE_RATE:-0}
+      PAYMENT_UNAVAILABLE_RATE: ${PAYMENT_UNAVAILABLE_RATE:-0}
+      PAYMENT_TIMEOUT_RATE: ${PAYMENT_TIMEOUT_RATE:-0}
+    networks: [internal]
+    mem_limit: 512m
+    # Longer than the 30 s delivery timeout, so a batch in progress can finish.
+    stop_grace_period: 40s
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      create-topics:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+
+  migrate:
+    <<: *app
+    command: ["alembic", "upgrade", "head"]
+    restart: "no"
+    environment: *app-environment
+    networks: [internal]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  create-topics:
+    <<: *app
+    command: ["ticketing", "create-topics"]
+    restart: "no"
+    environment: *app-environment
+    networks: [internal]
+    depends_on:
+      kafka:
+        condition: service_healthy
+
+  postgres:
+    <<: *service
+    image: postgres:16.16-alpine
+    environment:
+      POSTGRES_USER: ticketing
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set it in .env.production}
+      POSTGRES_DB: ticketing
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    networks: [internal]
+    mem_limit: 512m
+    stop_grace_period: 60s
+    healthcheck:
+      # -h: the temporary server used during initialization only listens on the socket.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "ticketing"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  backup:
+    <<: *service
+    image: postgres:16.16-alpine
+    command: ["sh", "/backup.sh"]
+    init: true
+    environment:
+      PGHOST: postgres
+      PGUSER: ticketing
+      PGPASSWORD: ${POSTGRES_PASSWORD:?set it in .env.production}
+      PGDATABASE: ticketing
+      BACKUP_DAYS: ${BACKUP_DAYS:-7}
+    volumes:
+      - ./docker/backup.sh:/backup.sh:ro
+      - ./backups:/backups
+    networks: [internal]
+    mem_limit: 128m
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  redis:
+    <<: *service
+    image: redis:7.4.12-alpine
+    # Redis only holds data that can be rebuilt, so it does not write to disk.
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    networks: [internal]
+    mem_limit: 128m
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  kafka:
+    <<: *service
+    image: apache/kafka:4.4.0
+    environment:
+      KAFKA_HEAP_OPTS: -Xms256m -Xmx512m
+      CLUSTER_ID: 4L6g3nShT-eMCtK--X86sw
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      # Without encryption or passwords, because it never leaves the internal network.
+      KAFKA_LISTENERS: INTERNAL://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      # A typo in a topic name must fail instead of creating a new topic.
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    networks: [internal]
+    mem_limit: 1g
+    stop_grace_period: 60s
+    healthcheck:
+      test:
+        - CMD
+        - /opt/kafka/bin/kafka-broker-api-versions.sh
+        - --bootstrap-server
+        - localhost:9092
+      interval: 15s
+      timeout: 15s
+      retries: 20
+      start_period: 20s
+      start_interval: 3s
+
+networks:
+  public:
+  # Without access to the internet, in either direction.
+  internal:
+    internal: true
+
+volumes:
+  caddy-data:
+  postgres-data:
+  kafka-data:

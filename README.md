@@ -15,6 +15,7 @@ architecture.
 | REST API, live order status (SSE), Redis and metrics | Done |
 | Accounts, sessions and roles | Done |
 | Stress test, continuous integration and deployment guide | Done |
+| Production setup for one server, with HTTPS and backups | Done |
 | Public deployment | Planned |
 
 ## What it demonstrates
@@ -226,15 +227,17 @@ Docker Compose sets its own database, Redis and Kafka addresses. From `.env` it 
 
 ## Deployment
 
-The API and the workers run from one image, against managed PostgreSQL, Kafka and Redis. For a demo,
-two processes are enough: `ticketing api` and `ticketing all-workers`. The
-[deployment guide](docs/deployment.md) explains each step. The project has not been deployed to the
-cloud yet.
+The [deployment guide](docs/deployment.md) explains two ways to publish it, step by step:
+
+- **On one server,** with `docker-compose.prod.yml`. It includes HTTPS and daily backups.
+- **On managed services.** The API and the workers run from one image, as two processes.
+
+The project has not been deployed to the cloud yet.
 
 ## Documentation
 
 - [Architecture](docs/architecture.md): components, Kafka topics, database and delivery guarantees
 - [Sequence diagrams](docs/sequences.md): the main flows, step by step
 - [API](docs/api.md): endpoints, sessions and roles, live status, errors and the standard for new endpoints
-- [Deployment](docs/deployment.md): how to run it on managed services
+- [Deployment](docs/deployment.md): how to run it on one server or on managed services
 - [Changelog](CHANGELOG.md)
